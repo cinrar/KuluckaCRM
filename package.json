@@ -1,0 +1,71 @@
+{
+  "name": "kulucka-crm-desktop",
+  "private": true,
+  "version": "0.2.6",
+  "description": "Kuluçka online masaüstü CRM (Windows + Mac, Supabase cloud)",
+  "author": "Kuluçka",
+  "main": "electron/main.cjs",
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -k \"npm:dev:renderer\" \"npm:dev:electron\"",
+    "dev:renderer": "vite",
+    "dev:electron": "wait-on tcp:5173 && cross-env VITE_DEV_SERVER_URL=http://localhost:5173 electron .",
+    "build": "tsc -b && vite build",
+    "build:desktop": "npm run build && electron-builder --win portable",
+    "build:desktop:win": "npm run build && electron-builder --win portable",
+    "build:desktop:mac": "npm run build && electron-builder --mac dmg zip",
+    "build:desktop:all": "npm run build && electron-builder --win portable --mac dmg zip",
+    "migrate:sqlite": "node scripts/migrate-sqlite-to-supabase.mjs",
+    "start": "electron .",
+    "lint": "oxlint",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.90.1",
+    "react": "^19.2.7",
+    "react-dom": "^19.2.7",
+    "xlsx": "^0.18.5",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@types/node": "^24.13.2",
+    "@types/react": "^19.2.17",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^6.0.3",
+    "better-sqlite3": "^12.11.1",
+    "concurrently": "^10.0.3",
+    "cross-env": "^10.1.0",
+    "electron": "^42.5.1",
+    "electron-builder": "^26.15.3",
+    "oxlint": "^1.71.0",
+    "typescript": "~6.0.2",
+    "vite": "^8.1.1",
+    "wait-on": "^9.0.10"
+  },
+  "build": {
+    "appId": "com.thekulucka.crm",
+    "productName": "KuluckaCRM",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "portable"
+      ],
+      "icon": "build/icon.ico"
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.business",
+      "icon": "build/icon.png"
+    }
+  }
+}
