@@ -3,6 +3,17 @@ import type { CSSProperties, ChangeEvent, FormEvent } from "react";
 import { createPortal } from "react-dom";
 import "./App.css";
 import { crmApi } from "./lib/crmApi";
+import {
+  buildCalendarEvents,
+  buildReminderNotificationKey,
+  CALENDAR_KIND_LABELS,
+  getMonthGrid,
+  groupEventsByDate,
+  loadNotifiedReminderKeys,
+  saveNotifiedReminderKeys,
+  todayDateKey,
+  type CalendarEvent,
+} from "./lib/calendarEvents";
 import type {
   AddStudentNoteAttachmentsResult,
   ApplyRequiredDocumentTemplatesResult,
@@ -33,6 +44,7 @@ import type {
 
 type ActiveTab =
   | "dashboard"
+  | "calendar"
   | "leads"
   | "dataOps"
   | "tasks"
@@ -47,6 +59,7 @@ type ActiveTab =
 
 const ADMIN_TABS: ActiveTab[] = [
   "dashboard",
+  "calendar",
   "leads",
   "dataOps",
   "tasks",
@@ -62,6 +75,7 @@ const ADMIN_TABS: ActiveTab[] = [
 
 const TEACHER_TABS: ActiveTab[] = [
   "dashboard",
+  "calendar",
   "leads",
   "tasks",
   "communication",
@@ -72,6 +86,7 @@ const TEACHER_TABS: ActiveTab[] = [
 
 const TAB_LABELS: Record<ActiveTab, string> = {
   dashboard: "Dashboard",
+  calendar: "Takvim",
   leads: "Öğrenci Adayları",
   dataOps: "Veri Operasyonları",
   tasks: "Görevler",
@@ -531,6 +546,11 @@ function App() {
   const [loginUsername, setLoginUsername] = useState("admin");
   const [loginPassword, setLoginPassword] = useState("");
   const [activeTab, setActiveTab] = useState<ActiveTab>("dashboard");
+  const [calendarMonth, setCalendarMonth] = useState(() => {
+    const now = new Date();
+    return { year: now.getFullYear(), monthIndex: now.getMonth() };
+  });
+  const [selectedCalendarDay, setSelectedCalendarDay] = useState(() => todayDateKey());
   const [leadForm, setLeadForm] = useState<CreateLeadInput>(EMPTY_LEAD);
   const [taskForm, setTaskForm] = useState<CreateTaskInput>(EMPTY_TASK);
   const [taskLeadFilter, setTaskLeadFilter] = useState<string>("all");
@@ -1358,6 +1378,111 @@ function App() {
       .sort((a, b) => a.nextFollowUpDate.localeCompare(b.nextFollowUpDate));
   }, [communications, todayStart]);
 
+  const calendarEvents = useMemo(() => {
+    return buildCalendarEvents({
+      tasks,
+      checklistItems,
+      payments,
+      communications,
+      includePayments: true,
+    });
+  }, [tasks, checklistItems, payments, communications]);
+
+  const calendarEventsByDate = useMemo(() => groupEventsByDate(calendarEvents), [calendarEvents]);
+
+  const calendarMonthCells = useMemo(
+    () => getMonthGrid(calendarMonth.year, calendarMonth.monthIndex),
+    [calendarMonth.year, calendarMonth.monthIndex],
+  );
+
+  const selectedDayEvents = useMemo(() => {
+    return calendarEventsByDate.get(selectedCalendarDay) || [];
+  }, [calendarEventsByDate, selectedCalendarDay]);
+
+  const calendarMonthLabel = useMemo(() => {
+    return new Date(calendarMonth.year, calendarMonth.monthIndex, 1).toLocaleDateString("tr-TR", {
+      year: "numeric",
+      month: "long",
+    });
+  }, [calendarMonth.year, calendarMonth.monthIndex]);
+
+  const selectedCalendarDayLabel = useMemo(() => {
+    const [year, month, day] = selectedCalendarDay.split("-").map(Number);
+    if (!year || !month || !day) {
+      return selectedCalendarDay;
+    }
+    return new Date(year, month - 1, day).toLocaleDateString("tr-TR", {
+      weekday: "long",
+      year: "numeric",
+      month: "long",
+      day: "numeric",
+    });
+  }, [selectedCalendarDay]);
+
+  useEffect(() => {
+    if (!session || !bootstrap) {
+      return;
+    }
+
+    const notifyDesktop = window.crmDesktop?.notify;
+    if (!notifyDesktop) {
+      return;
+    }
+
+    let cancelled = false;
+
+    const runReminderCheck = async () => {
+      if (cancelled) {
+        return;
+      }
+
+      const dayKey = todayDateKey();
+      const todayEvents = calendarEvents.filter((event) => event.dateKey === dayKey);
+      if (todayEvents.length === 0) {
+        return;
+      }
+
+      const notifiedKeys = loadNotifiedReminderKeys();
+      const freshEvents = todayEvents.filter(
+        (event) => !notifiedKeys.has(buildReminderNotificationKey(event, dayKey)),
+      );
+      if (freshEvents.length === 0) {
+        return;
+      }
+
+      for (const event of freshEvents) {
+        if (cancelled) {
+          return;
+        }
+
+        const kindLabel = CALENDAR_KIND_LABELS[event.kind];
+        const leadPart = event.leadName ? `${event.leadName} • ` : "";
+        try {
+          await notifyDesktop({
+            title: `${kindLabel} hatırlatması`,
+            body: `${leadPart}${event.title}`,
+          });
+          notifiedKeys.add(buildReminderNotificationKey(event, dayKey));
+        } catch {
+          // Bildirim başarısız olsa döngüyü bozma
+        }
+      }
+
+      const todayOnly = new Set([...notifiedKeys].filter((key) => key.startsWith(`${dayKey}:`)));
+      saveNotifiedReminderKeys(todayOnly);
+    };
+
+    void runReminderCheck();
+    const intervalId = window.setInterval(() => {
+      void runReminderCheck();
+    }, 15 * 60 * 1000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, [session?.userId, bootstrap, calendarEvents]);
+
   const teacherDashboardStats = useMemo(() => {
     if (!session || session.role !== "teacher") {
       return null;
@@ -1693,11 +1818,22 @@ function App() {
       setError("");
       const data = await task();
       setBootstrap(data);
+      if (data.session) {
+        setSession(data.session);
+      }
       if (successMessage) {
         setMessage(successMessage);
       }
     } catch (taskError) {
-      setError(taskError instanceof Error ? taskError.message : "İşlem başarısız.");
+      const message = taskError instanceof Error ? taskError.message : "İşlem başarısız.";
+      setError(message);
+      if (
+        message.toLocaleLowerCase("tr-TR").includes("oturumunuz sona ermiş") ||
+        message.toLocaleLowerCase("tr-TR").includes("oturum açmanız gerekir")
+      ) {
+        setSession(null);
+        setBootstrap(null);
+      }
     } finally {
       setWorking(false);
     }
@@ -2517,6 +2653,40 @@ function App() {
     setHighlightLeadId(leadId);
   };
 
+  const handleOpenCalendarEvent = (event: CalendarEvent) => {
+    if (event.kind === "payment") {
+      if (event.leadId) {
+        handleOpenPaymentFromAlert(event.leadId, "upcoming");
+      } else {
+        setActiveTab(session?.role === "admin" ? "finance" : "leads");
+      }
+      return;
+    }
+
+    if (event.kind === "communication") {
+      if (event.leadId) {
+        handleOpenCommunicationFromAlert(event.leadId, "withFollowUp");
+      } else {
+        setActiveTab("communication");
+      }
+      return;
+    }
+
+    if (event.kind === "task") {
+      setActiveTab("tasks");
+      if (event.leadId) {
+        setTaskLeadFilter(String(event.leadId));
+      }
+      return;
+    }
+
+    setActiveTab("checklist");
+    if (event.leadId) {
+      setChecklistLeadFilter(String(event.leadId));
+      setHighlightLeadId(event.leadId);
+    }
+  };
+
   const handleOpenPaymentFromAlert = (leadId: number, filter: PaymentFilter) => {
     if (session?.role !== "admin") {
       handleOpenLeadFromAlert(leadId);
@@ -3104,6 +3274,103 @@ function App() {
               )}
             </article>
           </section>
+        </section>
+      ) : null}
+
+      {activeTab === "calendar" ? (
+        <section className="calendar-layout">
+          <article className="card calendar-month-card">
+            <div className="card-head calendar-month-head">
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => {
+                  setCalendarMonth((previous) => {
+                    const next = new Date(previous.year, previous.monthIndex - 1, 1);
+                    return { year: next.getFullYear(), monthIndex: next.getMonth() };
+                  });
+                }}
+              >
+                Önceki
+              </button>
+              <h2>{calendarMonthLabel}</h2>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => {
+                  setCalendarMonth((previous) => {
+                    const next = new Date(previous.year, previous.monthIndex + 1, 1);
+                    return { year: next.getFullYear(), monthIndex: next.getMonth() };
+                  });
+                }}
+              >
+                Sonraki
+              </button>
+            </div>
+
+            <div className="calendar-weekdays">
+              {["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"].map((label) => (
+                <span key={label}>{label}</span>
+              ))}
+            </div>
+
+            <div className="calendar-grid">
+              {calendarMonthCells.map((cell) => {
+                const dayEvents = calendarEventsByDate.get(cell.dateKey) || [];
+                const isSelected = cell.dateKey === selectedCalendarDay;
+                const isToday = cell.dateKey === todayDateKey();
+                return (
+                  <button
+                    key={cell.dateKey}
+                    type="button"
+                    className={[
+                      "calendar-day",
+                      cell.inMonth ? "" : "outside",
+                      isSelected ? "selected" : "",
+                      isToday ? "today" : "",
+                      dayEvents.length > 0 ? "has-events" : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" ")}
+                    onClick={() => setSelectedCalendarDay(cell.dateKey)}
+                  >
+                    <span className="calendar-day-number">{cell.day}</span>
+                    {dayEvents.length > 0 ? (
+                      <span className="calendar-day-count">{dayEvents.length}</span>
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
+          </article>
+
+          <article className="card calendar-day-panel">
+            <div className="card-head">
+              <h2>{selectedCalendarDayLabel}</h2>
+              <span className="subtext">{selectedDayEvents.length} kayıt</span>
+            </div>
+            {selectedDayEvents.length === 0 ? (
+              <p className="subtext">Bu günde vade veya takip kaydı yok.</p>
+            ) : (
+              <ul className="calendar-event-list">
+                {selectedDayEvents.map((event) => (
+                  <li key={event.id} className={`calendar-event-row kind-${event.kind}`}>
+                    <div className="calendar-event-meta">
+                      <span className="calendar-event-kind">{CALENDAR_KIND_LABELS[event.kind]}</span>
+                      <strong>{event.title}</strong>
+                      <small>
+                        {event.leadName || "Aday yok"}
+                        {event.subtitle ? ` • ${event.subtitle}` : ""}
+                      </small>
+                    </div>
+                    <button type="button" className="secondary" onClick={() => handleOpenCalendarEvent(event)}>
+                      Git
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </article>
         </section>
       ) : null}
 

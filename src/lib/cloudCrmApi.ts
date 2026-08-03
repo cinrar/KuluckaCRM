@@ -85,9 +85,29 @@ const throwIfOffline = () => {
   }
 };
 
+let cachedSession: AuthSession | null = null;
+
+const isAuthFailureMessage = (message: string) => {
+  const normalized = message.toLocaleLowerCase("tr-TR");
+  return (
+    normalized.includes("jwt") ||
+    normalized.includes("session") ||
+    normalized.includes("oturum") ||
+    normalized.includes("not authenticated") ||
+    normalized.includes("unauthorized") ||
+    normalized.includes("refresh_token") ||
+    normalized.includes("invalid claim")
+  );
+};
+
 function assertOk<T>(data: T | null | undefined, error: { message: string } | null, fallback: string): T {
   if (error) {
-    throw new Error(error.message || fallback);
+    const message = error.message || fallback;
+    if (isAuthFailureMessage(message)) {
+      cachedSession = null;
+      throw new Error("Oturumunuz sona ermiş. Lütfen tekrar giriş yapın.");
+    }
+    throw new Error(message || fallback);
   }
   if (data === null || data === undefined) {
     throw new Error(fallback);
@@ -108,8 +128,6 @@ const getExtension = (name: string) => {
 
 const isPreviewable = (ext: string) =>
   [".pdf", ".png", ".jpg", ".jpeg", ".webp", ".txt"].includes(ext);
-
-let cachedSession: AuthSession | null = null;
 
 const mapProfileToSession = (
   profile: {
@@ -132,13 +150,27 @@ const mapProfileToSession = (
 
 const requireSession = async (): Promise<AuthSession> => {
   throwIfOffline();
-  if (cachedSession) {
-    return cachedSession;
+
+  let { data: authData, error: authError } = await supabase.auth.getSession();
+  if (authError || !authData.session) {
+    cachedSession = null;
+    throw new Error("Bu işlem için oturum açmanız gerekir.");
   }
 
-  const { data: authData, error: authError } = await supabase.auth.getSession();
-  if (authError || !authData.session) {
-    throw new Error("Bu işlem için oturum açmanız gerekir.");
+  const expiresAtMs = (authData.session.expires_at || 0) * 1000;
+  const shouldRefresh = !expiresAtMs || expiresAtMs <= Date.now() + 60_000;
+  if (shouldRefresh) {
+    const { data: refreshed, error: refreshError } = await supabase.auth.refreshSession();
+    if (refreshError || !refreshed.session) {
+      cachedSession = null;
+      await supabase.auth.signOut().catch(() => undefined);
+      throw new Error("Oturumunuz sona ermiş. Lütfen tekrar giriş yapın.");
+    }
+    authData = { session: refreshed.session };
+  }
+
+  if (cachedSession && cachedSession.userId === authData.session.user.id) {
+    return cachedSession;
   }
 
   const { data: profile, error } = await supabase
@@ -148,9 +180,11 @@ const requireSession = async (): Promise<AuthSession> => {
     .maybeSingle();
 
   if (error || !profile) {
-    throw new Error("Kullanıcı profili bulunamadı.");
+    cachedSession = null;
+    throw new Error("Kullanıcı profili bulunamadı. Tekrar giriş yapmayı deneyin.");
   }
   if (!profile.is_active) {
+    cachedSession = null;
     throw new Error("Hesabınız pasif. Yönetici ile iletişime geçin.");
   }
 

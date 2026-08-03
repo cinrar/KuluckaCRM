@@ -58,6 +58,10 @@ interface CrmDesktopBridge {
     defaultFileName?: string;
     title?: string;
   }) => Promise<{ saved: boolean; path?: string }>;
+  notify: (payload: {
+    title: string;
+    body?: string;
+  }) => Promise<{ shown: boolean; error?: string }>;
 }
 
 declare global {

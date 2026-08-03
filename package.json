@@ -1,7 +1,7 @@
 {
   "name": "kulucka-crm-desktop",
   "private": true,
-  "version": "0.2.6",
+  "version": "0.2.8",
   "description": "Kuluçka online masaüstü CRM (Windows + Mac, Supabase cloud)",
   "author": "Kuluçka",
   "main": "electron/main.cjs",

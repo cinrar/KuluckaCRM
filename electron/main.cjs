@@ -1,9 +1,11 @@
-const { app, BrowserWindow, dialog, ipcMain, shell } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, shell, Notification } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
 
+let mainWindow = null;
+
 function createWindow() {
-  const mainWindow = new BrowserWindow({
+  mainWindow = new BrowserWindow({
     width: 1500,
     height: 940,
     minWidth: 1200,
@@ -21,10 +23,13 @@ function createWindow() {
   const devServerUrl = process.env.VITE_DEV_SERVER_URL;
   if (devServerUrl) {
     mainWindow.loadURL(devServerUrl);
-    return;
+  } else {
+    mainWindow.loadFile(path.join(__dirname, "../dist/index.html"));
   }
 
-  mainWindow.loadFile(path.join(__dirname, "../dist/index.html"));
+  mainWindow.on("closed", () => {
+    mainWindow = null;
+  });
 }
 
 function registerDesktopHandlers() {
@@ -123,6 +128,35 @@ function registerDesktopHandlers() {
         fs.unlinkSync(htmlFilePath);
       }
     }
+  });
+
+  ipcMain.handle("desktop:notify", async (_event, payload = {}) => {
+    const title = String(payload.title || "Kuluçka CRM").trim() || "Kuluçka CRM";
+    const body = String(payload.body || "").trim();
+
+    if (!Notification.isSupported()) {
+      return { shown: false, error: "Bu sistemde masaüstü bildirimi desteklenmiyor." };
+    }
+
+    const notification = new Notification({
+      title,
+      body,
+      silent: false,
+    });
+
+    notification.on("click", () => {
+      if (!mainWindow || mainWindow.isDestroyed()) {
+        return;
+      }
+      if (mainWindow.isMinimized()) {
+        mainWindow.restore();
+      }
+      mainWindow.show();
+      mainWindow.focus();
+    });
+
+    notification.show();
+    return { shown: true };
   });
 }
 
