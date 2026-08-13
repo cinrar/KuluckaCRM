@@ -10,6 +10,30 @@ import type {
   Task,
 } from "../types/crm";
 
+/** Tüm PDF’lerde varsayılan ortak giriş metni (Ayarlar’dan değiştirilmedikçe). */
+export const DEFAULT_REPORT_INTRO_TEMPLATE =
+  "Bu belge, Kuluçka Kariyer Hızlandırma Merkezi süreç standartlarına uygun olarak hazırlanmıştır. Bilgiler güncel kayıtlar üzerinden derlenmiş olup, ilgili taraflarla şeffaf ve düzenli bilgilendirme amacıyla paylaşılır.";
+
+export const DEFAULT_REPORT_FOOTER_NOTE =
+  "Bu rapor Kuluçka Kariyer Hızlandırma Merkezi için otomatik oluşturulmuştur. Güncel kayıtlar CRM sistemi üzerinden takip edilir.";
+
+export const DEFAULT_REPORT_SETTINGS: ReportSettings = {
+  advisorName: "Kuluçka Danışman Ekibi",
+  organizationName: "Kuluçka Kariyer Hızlandırma Merkezi",
+  signatureNote: "Her Adımda Yanında! - Onay ve İmza Alanı",
+  logoDataUrl: "",
+  institutionTone: "Kurumsal",
+  studentTerm: "Öğrenci",
+  candidateTerm: "Aday",
+  parentTerm: "Veli",
+  advisorTerm: "Danışman",
+  reportIntroTemplate: DEFAULT_REPORT_INTRO_TEMPLATE,
+  parentReportIntro: "",
+  financeReportIntro: "",
+  managerReportIntro: "",
+  reportFooterNote: DEFAULT_REPORT_FOOTER_NOTE,
+};
+
 const STAGE_LABELS: Record<string, string> = {
   Kesfet: "Keşfet",
   Hazirlan: "Hazırlan",
@@ -92,6 +116,21 @@ const roundRate = (value: number) => Math.max(0, Math.min(100, Math.round(value)
 
 const getStageLabel = (stage: string) => STAGE_LABELS[stage] ?? stage;
 const getProgramLabel = (program: string) => PROGRAM_LABELS[program] ?? program;
+
+const resolveReportIntro = (override: string | undefined, branding: ReportSettings) => {
+  const custom = String(override ?? "").trim();
+  if (custom) {
+    return custom;
+  }
+  return (
+    String(branding.reportIntroTemplate ?? "").trim() || DEFAULT_REPORT_INTRO_TEMPLATE
+  );
+};
+
+const renderIntro = (override: string | undefined, branding: ReportSettings) => {
+  const intro = resolveReportIntro(override, branding);
+  return intro ? `<p class="intro">${escapeHtml(intro)}</p>` : "";
+};
 
 const sharedReportCss = `
   @page { margin: 18mm 14mm; }
@@ -193,9 +232,42 @@ const renderSignatureSection = (branding: ReportSettings, parentLabel: string) =
 
 const renderFooter = (branding: ReportSettings) => `
   <p class="footer">
-    ${escapeHtml(branding.reportFooterNote || "Bu rapor Kuluçka CRM Desktop tarafından otomatik oluşturulmuştur.")}
+    ${escapeHtml(
+      String(branding.reportFooterNote ?? "").trim() || DEFAULT_REPORT_FOOTER_NOTE,
+    )}
   </p>
 `;
+
+const wrapReportHtml = (input: {
+  title: string;
+  branding: ReportSettings;
+  introOverride?: string;
+  body: string;
+  includeSignature?: boolean;
+  signatureLabel?: string;
+  extraCss?: string;
+}) => `<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="UTF-8" />
+    <title>${escapeHtml(input.title)}</title>
+    <style>${sharedReportCss}${input.extraCss || ""}</style>
+  </head>
+  <body>
+    ${renderBrandHeader(input.title, input.branding)}
+    ${renderIntro(input.introOverride, input.branding)}
+    ${input.body}
+    ${
+      input.includeSignature
+        ? renderSignatureSection(
+            input.branding,
+            input.signatureLabel || input.branding.parentTerm || "Veli",
+          )
+        : ""
+    }
+    ${renderFooter(input.branding)}
+  </body>
+</html>`;
 
 export const buildParentReportHtml = (input: {
   lead: Lead;
@@ -211,21 +283,13 @@ export const buildParentReportHtml = (input: {
   const completedTasks = tasks.filter((task) => task.isDone).length;
   const pendingChecklist = checklistItems.filter((item) => !item.isDone).length;
   const completedChecklist = checklistItems.filter((item) => item.isDone).length;
-  return `<!doctype html>
-<html lang="tr">
-  <head>
-    <meta charset="UTF-8" />
-    <title>${escapeHtml(parentTerm)} Raporu - ${escapeHtml(lead.fullName)}</title>
-    <style>${sharedReportCss}</style>
-  </head>
-  <body>
-    ${renderBrandHeader(`${parentTerm} İlerleme Raporu`, branding)}
-    ${
-      branding.parentReportIntro
-        ? `<p class="intro">${escapeHtml(branding.parentReportIntro)}</p>`
-        : ""
-    }
-
+  return wrapReportHtml({
+    title: `${parentTerm} İlerleme Raporu`,
+    branding,
+    introOverride: branding.parentReportIntro,
+    includeSignature: true,
+    signatureLabel: parentTerm,
+    body: `
     <section class="section">
       <h2>${escapeHtml(studentTerm)} Bilgileri</h2>
       <p><strong>Ad Soyad:</strong> ${escapeHtml(lead.fullName)}</p>
@@ -261,12 +325,8 @@ export const buildParentReportHtml = (input: {
       <p><strong>Sonraki Takip:</strong> ${escapeHtml(
         formatReportDate(latestCommunication?.nextFollowUpDate ?? ""),
       )}</p>
-    </section>
-
-    ${renderSignatureSection(branding, parentTerm)}
-    ${renderFooter(branding)}
-  </body>
-</html>`;
+    </section>`,
+  });
 };
 
 export const buildFinanceReportHtml = (input: {
@@ -323,21 +383,13 @@ export const buildFinanceReportHtml = (input: {
     })
     .join("");
 
-  return `<!doctype html>
-<html lang="tr">
-  <head>
-    <meta charset="UTF-8" />
-    <title>${escapeHtml(title)} - ${escapeHtml(lead.fullName)}</title>
-    <style>${sharedReportCss}</style>
-  </head>
-  <body>
-    ${renderBrandHeader(title, branding)}
-    ${
-      branding.financeReportIntro
-        ? `<p class="intro">${escapeHtml(branding.financeReportIntro)}</p>`
-        : ""
-    }
-
+  return wrapReportHtml({
+    title,
+    branding,
+    introOverride: branding.financeReportIntro,
+    includeSignature: true,
+    signatureLabel: parentTerm,
+    body: `
     <section class="section">
       <h2>${escapeHtml(branding.studentTerm || "Öğrenci")} ve Program Bilgisi</h2>
       <p><strong>Ad Soyad:</strong> ${escapeHtml(lead.fullName)}</p>
@@ -389,12 +441,8 @@ export const buildFinanceReportHtml = (input: {
               </tbody>
             </table>`
       }
-    </section>
-
-    ${renderSignatureSection(branding, parentTerm)}
-    ${renderFooter(branding)}
-  </body>
-</html>`;
+    </section>`,
+  });
 };
 
 export const buildManagerSummaryReportHtml = (input: {
@@ -459,23 +507,14 @@ export const buildManagerSummaryReportHtml = (input: {
     )
     .join("");
 
-  return `<!doctype html>
-<html lang="tr">
-  <head>
-    <meta charset="UTF-8" />
-    <title>Yönetici Özet Raporu</title>
-    <style>${sharedReportCss}
+  return wrapReportHtml({
+    title: "Yönetici Özet Raporu",
+    branding,
+    introOverride: branding.managerReportIntro,
+    extraCss: `
       .summary-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-    </style>
-  </head>
-  <body>
-    ${renderBrandHeader("Yönetici Özet Raporu", branding)}
-    ${
-      branding.managerReportIntro
-        ? `<p class="intro">${escapeHtml(branding.managerReportIntro)}</p>`
-        : ""
-    }
-
+    `,
+    body: `
     <section class="section">
       <h2>Genel KPI Özeti</h2>
       <div class="summary-grid">
@@ -548,11 +587,40 @@ export const buildManagerSummaryReportHtml = (input: {
             </table>`
           : "<p>Detay tablo verisi bulunmuyor.</p>"
       }
-    </section>
+    </section>`,
+  });
+};
 
-    ${renderFooter(branding)}
-  </body>
-</html>`;
+export const buildBrandedTableReportHtml = (input: {
+  title: string;
+  subtitle?: string;
+  headers: string[];
+  rows: string[][];
+  branding: ReportSettings;
+}) => {
+  const headerHtml = input.headers.map((header) => `<th>${escapeHtml(header)}</th>`).join("");
+  const bodyHtml = input.rows
+    .map((row) => `<tr>${row.map((cell) => `<td>${escapeHtml(cell)}</td>`).join("")}</tr>`)
+    .join("");
+
+  return wrapReportHtml({
+    title: input.title,
+    branding: input.branding,
+    body: `
+    ${input.subtitle ? `<p class="muted">${escapeHtml(input.subtitle)}</p>` : ""}
+    <section class="section">
+      <h2>${escapeHtml(input.title)}</h2>
+      <table>
+        <thead><tr>${headerHtml}</tr></thead>
+        <tbody>
+          ${
+            bodyHtml ||
+            `<tr><td colspan="${input.headers.length}">Kayıt yok</td></tr>`
+          }
+        </tbody>
+      </table>
+    </section>`,
+  });
 };
 
 export const resolveReportLogoDataUrl = async (configuredLogo: string): Promise<string> => {

@@ -25,6 +25,7 @@ import {
   buildFinanceReportHtml,
   buildManagerSummaryReportHtml,
   buildParentReportHtml,
+  DEFAULT_REPORT_SETTINGS,
   resolveReportLogoDataUrl,
 } from "./reportTemplates";
 import type {
@@ -69,12 +70,18 @@ import type {
   StudentNoteAttachmentIdInput,
   TaskIdInput,
   UpdateBackupSettingsInput,
+  UpdateLeadInput,
   UpdateLeadStageInput,
   UpdateReportSettingsInput,
   UpdateStudentNoteInput,
   UpdateUiSettingsInput,
   UpdateUserInput,
+  UserRole,
 } from "../types/crm";
+
+const isHqAdmin = (role: UserRole) => role === "admin";
+const canManageBranchOps = (role: UserRole) => role === "admin" || role === "branch_manager";
+const canOverrideNoteOwnership = (role: UserRole) => role === "admin" || role === "branch_manager";
 
 const throwIfOffline = () => {
   if (typeof navigator !== "undefined" && navigator.onLine === false) {
@@ -134,7 +141,7 @@ const mapProfileToSession = (
     id: string;
     username: string;
     display_name: string;
-    role: "admin" | "teacher";
+    role: "admin" | "branch_manager" | "teacher";
     branch_id: string | null;
     is_active: boolean;
   },
@@ -199,11 +206,15 @@ const requireSession = async (): Promise<AuthSession> => {
 
 const resolveBranchId = async (explicit?: string | null) => {
   const session = await requireSession();
-  if (session.role === "admin") {
+  if (isHqAdmin(session.role)) {
     return explicit || session.branchId || HQ_BRANCH_ID;
   }
   if (!session.branchId) {
-    throw new Error("Öğretmen hesabına şube atanmamış.");
+    throw new Error(
+      session.role === "branch_manager"
+        ? "Şube yöneticisine şube atanmamış."
+        : "Öğretmen hesabına şube atanmamış.",
+    );
   }
   return session.branchId;
 };
@@ -242,6 +253,7 @@ const mapLead = (row: Record<string, unknown>): Lead => ({
   stage: row.stage as Stage,
   source: String(row.source || ""),
   notes: String(row.notes || ""),
+  branchId: row.branch_id ? String(row.branch_id) : null,
   isDeleted: Boolean(row.is_deleted),
   deletedAt: row.deleted_at ? String(row.deleted_at) : "",
   mergedIntoLeadId: row.merged_into_lead_id ? Number(row.merged_into_lead_id) : null,
@@ -261,22 +273,45 @@ const getSettingsMap = async () => {
   return map;
 };
 
+const LEGACY_DEFAULT_REPORT_INTROS = new Set([
+  "Bu rapor, öğrenci sürecinin mevcut durumunu veli ile şeffaf ve düzenli biçimde paylaşmak amacıyla hazırlanmıştır. Kuluçka yaklaşımıyla her adım planlı ve ölçülebilir şekilde takip edilir.",
+  "Bu rapor, burs ve ödeme planı sürecini net ve anlaşılır şekilde bilgilendirmek amacıyla hazırlanmıştır. Finansal süreç, kurum standartlarına uygun şekilde izlenir.",
+  "Bu yönetici özeti, mevcut dönem performansını izlemek ve operasyonel kararları desteklemek için hazırlanmıştır. Kurumsal kimlik ve raporlama standartlarıyla uyumludur.",
+]);
+
 const getReportSettings = async (): Promise<ReportSettings> => {
   const map = await getSettingsMap();
+  const hasSharedTemplate = map.has("report_intro_template");
+  const resolveOverride = (value: string | undefined) => {
+    const text = String(value ?? "").trim();
+    if (!text) {
+      return "";
+    }
+    // Eski sürümdeki varsayılan ayrı metinler → ortak şablona geçiş
+    if (!hasSharedTemplate && LEGACY_DEFAULT_REPORT_INTROS.has(text)) {
+      return "";
+    }
+    return text;
+  };
+
   return {
-    advisorName: map.get("report_advisor_name") || "Kuluçka Danışman Ekibi",
-    organizationName: map.get("report_organization_name") || "Kuluçka Kariyer Hızlandırma Merkezi",
-    signatureNote: map.get("report_signature_note") || "Her Adımda Yanında! - Onay ve İmza Alanı",
+    advisorName: map.get("report_advisor_name") || DEFAULT_REPORT_SETTINGS.advisorName,
+    organizationName: map.get("report_organization_name") || DEFAULT_REPORT_SETTINGS.organizationName,
+    signatureNote: map.get("report_signature_note") || DEFAULT_REPORT_SETTINGS.signatureNote,
     logoDataUrl: map.get("report_logo_data_url") || "",
-    institutionTone: (map.get("report_institution_tone") as ReportSettings["institutionTone"]) || "Kurumsal",
-    studentTerm: map.get("report_student_term") || "Öğrenci",
-    candidateTerm: map.get("report_candidate_term") || "Aday",
-    parentTerm: map.get("report_parent_term") || "Veli",
-    advisorTerm: map.get("report_advisor_term") || "Danışman",
-    parentReportIntro: map.get("report_parent_intro") || "",
-    financeReportIntro: map.get("report_finance_intro") || "",
-    managerReportIntro: map.get("report_manager_intro") || "",
-    reportFooterNote: map.get("report_footer_note") || "",
+    institutionTone:
+      (map.get("report_institution_tone") as ReportSettings["institutionTone"]) ||
+      DEFAULT_REPORT_SETTINGS.institutionTone,
+    studentTerm: map.get("report_student_term") || DEFAULT_REPORT_SETTINGS.studentTerm,
+    candidateTerm: map.get("report_candidate_term") || DEFAULT_REPORT_SETTINGS.candidateTerm,
+    parentTerm: map.get("report_parent_term") || DEFAULT_REPORT_SETTINGS.parentTerm,
+    advisorTerm: map.get("report_advisor_term") || DEFAULT_REPORT_SETTINGS.advisorTerm,
+    reportIntroTemplate:
+      map.get("report_intro_template") || DEFAULT_REPORT_SETTINGS.reportIntroTemplate,
+    parentReportIntro: resolveOverride(map.get("report_parent_intro")),
+    financeReportIntro: resolveOverride(map.get("report_finance_intro")),
+    managerReportIntro: resolveOverride(map.get("report_manager_intro")),
+    reportFooterNote: map.get("report_footer_note") || DEFAULT_REPORT_SETTINGS.reportFooterNote,
   };
 };
 
@@ -527,7 +562,13 @@ export const getBootstrap = async (): Promise<BootstrapPayload> => {
       .limit(500),
     session.role === "admin"
       ? supabase.from("profiles").select("*, branches(name)").order("created_at", { ascending: true })
-      : Promise.resolve({ data: [], error: null }),
+      : session.role === "branch_manager" && session.branchId
+        ? supabase
+            .from("profiles")
+            .select("*, branches(name)")
+            .eq("branch_id", session.branchId)
+            .order("created_at", { ascending: true })
+        : Promise.resolve({ data: [], error: null }),
     supabase.from("branches").select("*").order("name", { ascending: true }),
   ]);
 
@@ -558,6 +599,7 @@ export const getBootstrap = async (): Promise<BootstrapPayload> => {
     id: Number(row.id),
     title: row.title,
     owner: row.owner,
+    ownerId: row.owner_id ? String(row.owner_id) : null,
     dueDate: row.due_date || "",
     isDone: Boolean(row.is_done),
     leadId: row.lead_id ? Number(row.lead_id) : null,
@@ -592,6 +634,7 @@ export const getBootstrap = async (): Promise<BootstrapPayload> => {
     id: Number(row.id),
     leadId: Number(row.lead_id),
     leadName: (row.leads as { full_name?: string } | null)?.full_name || "",
+    branchId: row.branch_id ? String(row.branch_id) : null,
     title: row.title,
     amount: Number(row.amount || 0),
     dueDate: row.due_date || "",
@@ -630,6 +673,7 @@ export const getBootstrap = async (): Promise<BootstrapPayload> => {
     id: Number(row.id),
     leadId: Number(row.lead_id),
     leadName: (row.leads as { full_name?: string } | null)?.full_name || "",
+    authorId: row.author_id ? String(row.author_id) : null,
     authorName: row.author_name,
     title: row.title,
     content: row.content || "",
@@ -694,14 +738,14 @@ export const getBootstrap = async (): Promise<BootstrapPayload> => {
     id: row.id,
     username: row.username,
     displayName: row.display_name,
-    role: row.role,
+    role: row.role as UserRole,
     branchId: row.branch_id,
     branchName: (row.branches as { name?: string } | null)?.name || "",
     isActive: Boolean(row.is_active),
     createdAt: row.created_at,
   }));
 
-  const branches: Branch[] = (branchesResult.data || []).map((row) => ({
+  const allBranches: Branch[] = (branchesResult.data || []).map((row) => ({
     id: row.id,
     name: row.name,
     city: row.city || "",
@@ -709,6 +753,11 @@ export const getBootstrap = async (): Promise<BootstrapPayload> => {
     isActive: Boolean(row.is_active),
     createdAt: row.created_at,
   }));
+
+  const branches =
+    session.role === "admin"
+      ? allBranches
+      : allBranches.filter((branch) => branch.id === session.branchId);
 
   const watermarkIntensity = Number(settings.get("ui_watermark_intensity") || 45);
 
@@ -807,8 +856,26 @@ export const logout = async (): Promise<SessionResult> => {
 
 export const createUser = async (payload: CreateUserInput): Promise<BootstrapPayload> => {
   const session = await requireSession();
-  if (session.role !== "admin") {
+  if (!canManageBranchOps(session.role)) {
     throw new Error("Bu işlem yalnızca yöneticiler içindir.");
+  }
+
+  let role = payload.role;
+  let branchId = payload.branchId ?? null;
+
+  if (session.role === "branch_manager") {
+    if (role !== "teacher") {
+      throw new Error("Şube yöneticisi yalnızca öğretmen hesabı oluşturabilir.");
+    }
+    if (!session.branchId) {
+      throw new Error("Şube yöneticisine şube atanmamış.");
+    }
+    role = "teacher";
+    branchId = session.branchId;
+  }
+
+  if (role === "branch_manager" && !branchId) {
+    throw new Error("Şube yöneticisi için şube seçimi zorunludur.");
   }
 
   const { data: authData, error } = await supabase.functions.invoke("admin-create-user", {
@@ -816,8 +883,8 @@ export const createUser = async (payload: CreateUserInput): Promise<BootstrapPay
       username: payload.username,
       password: payload.password,
       displayName: payload.displayName,
-      role: payload.role,
-      branchId: payload.branchId ?? null,
+      role,
+      branchId,
     },
   });
 
@@ -831,7 +898,7 @@ export const createUser = async (payload: CreateUserInput): Promise<BootstrapPay
   await logActivity({
     entityType: "system",
     action: "Kullanıcı oluşturuldu",
-    detail: `${payload.displayName} (${payload.role})`,
+    detail: `${payload.displayName} (${role})`,
   });
 
   return getBootstrap();
@@ -839,14 +906,36 @@ export const createUser = async (payload: CreateUserInput): Promise<BootstrapPay
 
 export const updateUser = async (payload: UpdateUserInput): Promise<BootstrapPayload> => {
   const session = await requireSession();
-  if (session.role !== "admin") {
+  if (!canManageBranchOps(session.role)) {
     throw new Error("Bu işlem yalnızca yöneticiler içindir.");
+  }
+
+  const { data: targetData, error: targetError } = await supabase
+    .from("profiles")
+    .select("id, role, branch_id")
+    .eq("id", payload.userId)
+    .maybeSingle();
+  const target = assertOk(targetData, targetError, "Kullanıcı bulunamadı.");
+
+  if (session.role === "branch_manager") {
+    if (!session.branchId || target.branch_id !== session.branchId) {
+      throw new Error("Yalnızca kendi şubenizdeki kullanıcıları yönetebilirsiniz.");
+    }
+    if (target.role !== "teacher") {
+      throw new Error("Şube yöneticisi yalnızca öğretmen hesaplarını yönetebilir.");
+    }
+    if (payload.role !== undefined && payload.role !== "teacher") {
+      throw new Error("Şube yöneticisi kullanıcı rolünü değiştiremez.");
+    }
+    if (payload.branchId !== undefined && payload.branchId !== session.branchId) {
+      throw new Error("Şube yöneticisi kullanıcıyı başka şubeye taşıyamaz.");
+    }
   }
 
   const updates: Record<string, unknown> = {};
   if (payload.displayName !== undefined) updates.display_name = payload.displayName;
-  if (payload.role !== undefined) updates.role = payload.role;
-  if (payload.branchId !== undefined) updates.branch_id = payload.branchId;
+  if (payload.role !== undefined && isHqAdmin(session.role)) updates.role = payload.role;
+  if (payload.branchId !== undefined && isHqAdmin(session.role)) updates.branch_id = payload.branchId;
   if (payload.isActive !== undefined) updates.is_active = payload.isActive;
 
   if (Object.keys(updates).length > 0) {
@@ -939,9 +1028,43 @@ export const updateLeadStage = async (payload: UpdateLeadStageInput): Promise<Bo
   return getBootstrap();
 };
 
+export const updateLead = async (payload: UpdateLeadInput): Promise<BootstrapPayload> => {
+  await requireSession();
+  if (!payload.fullName.trim() || !payload.phone.trim()) {
+    throw new Error("Ad soyad ve telefon zorunludur.");
+  }
+
+  const { error } = await supabase
+    .from("leads")
+    .update({
+      full_name: payload.fullName.trim(),
+      phone: payload.phone.trim(),
+      email: payload.email || "",
+      parent_name: payload.parentName || "",
+      student_level: payload.studentLevel || "",
+      target_country: payload.targetCountry || "",
+      program_type: payload.programType,
+      stage: payload.stage,
+      source: payload.source,
+      notes: payload.notes || "",
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", payload.leadId);
+  if (error) throw new Error(error.message);
+
+  await logActivity({
+    entityType: "lead",
+    entityId: payload.leadId,
+    leadId: payload.leadId,
+    leadName: payload.fullName.trim(),
+    action: "Aday bilgileri güncellendi",
+  });
+  return getBootstrap();
+};
+
 export const softDeleteLead = async (payload: LeadIdInput): Promise<BootstrapPayload> => {
   const session = await requireSession();
-  if (session.role !== "admin") throw new Error("Bu işlem yalnızca yöneticiler içindir.");
+  if (!canManageBranchOps(session.role)) throw new Error("Bu işlem yalnızca yöneticiler içindir.");
   const { error } = await supabase
     .from("leads")
     .update({ is_deleted: true, deleted_at: new Date().toISOString() })
@@ -952,7 +1075,7 @@ export const softDeleteLead = async (payload: LeadIdInput): Promise<BootstrapPay
 
 export const restoreLead = async (payload: LeadIdInput): Promise<BootstrapPayload> => {
   const session = await requireSession();
-  if (session.role !== "admin") throw new Error("Bu işlem yalnızca yöneticiler içindir.");
+  if (!canManageBranchOps(session.role)) throw new Error("Bu işlem yalnızca yöneticiler içindir.");
   const { error } = await supabase
     .from("leads")
     .update({ is_deleted: false, deleted_at: null })
@@ -965,7 +1088,7 @@ export const mergeDuplicateLeads = async (
   payload: MergeDuplicateLeadsInput,
 ): Promise<BootstrapPayload> => {
   const session = await requireSession();
-  if (session.role !== "admin") throw new Error("Bu işlem yalnızca yöneticiler içindir.");
+  if (!canManageBranchOps(session.role)) throw new Error("Bu işlem yalnızca yöneticiler içindir.");
 
   for (const sourceId of payload.sourceLeadIds) {
     await supabase
@@ -983,7 +1106,7 @@ export const mergeDuplicateLeads = async (
 
 export const importLeads = async (): Promise<ImportLeadsResult> => {
   const session = await requireSession();
-  if (session.role !== "admin") throw new Error("Bu işlem yalnızca yöneticiler içindir.");
+  if (!canManageBranchOps(session.role)) throw new Error("Bu işlem yalnızca yöneticiler içindir.");
 
   const filePaths = await pickDesktopFiles(false, [
     { name: "Excel / CSV", extensions: ["xlsx", "xls", "csv"] },
@@ -1086,10 +1209,27 @@ export const importLeads = async (): Promise<ImportLeadsResult> => {
 export const createTask = async (payload: CreateTaskInput): Promise<BootstrapPayload> => {
   const session = await requireSession();
   const branchId = await resolveBranchId();
+  const ownerName = (payload.owner || session.displayName).trim() || session.displayName;
+  let ownerId = payload.ownerId ?? null;
+
+  if (!ownerId) {
+    if (ownerName.localeCompare(session.displayName, "tr", { sensitivity: "base" }) === 0) {
+      ownerId = session.userId;
+    } else {
+      const { data: ownerProfile } = await supabase
+        .from("profiles")
+        .select("id")
+        .ilike("display_name", ownerName)
+        .maybeSingle();
+      ownerId = ownerProfile?.id ? String(ownerProfile.id) : null;
+    }
+  }
+
   const { error } = await supabase.from("tasks").insert({
     branch_id: branchId,
     title: payload.title,
-    owner: payload.owner || session.displayName,
+    owner: ownerName,
+    owner_id: ownerId,
     due_date: payload.dueDate || "",
     lead_id: payload.leadId ?? null,
   });
@@ -1200,7 +1340,7 @@ export const applyRequiredDocumentTemplates = async (
 
 export const saveScholarship = async (payload: SaveScholarshipInput): Promise<BootstrapPayload> => {
   const session = await requireSession();
-  if (session.role !== "admin") throw new Error("Bu işlem yalnızca yöneticiler içindir.");
+  if (!canManageBranchOps(session.role)) throw new Error("Bu işlem yalnızca yöneticiler içindir.");
   const { data: lead } = await supabase.from("leads").select("branch_id").eq("id", payload.leadId).single();
   if (!lead) throw new Error("Aday bulunamadı.");
 
@@ -1232,7 +1372,7 @@ export const createPaymentInstallment = async (
   payload: CreatePaymentInstallmentInput,
 ): Promise<BootstrapPayload> => {
   const session = await requireSession();
-  if (session.role !== "admin") throw new Error("Bu işlem yalnızca yöneticiler içindir.");
+  if (!canManageBranchOps(session.role)) throw new Error("Bu işlem yalnızca yöneticiler içindir.");
   const { data: lead } = await supabase.from("leads").select("branch_id").eq("id", payload.leadId).single();
   if (!lead) throw new Error("Aday bulunamadı.");
   const { error } = await supabase.from("payment_installments").insert({
@@ -1250,7 +1390,7 @@ export const togglePaymentInstallment = async (
   payload: PaymentInstallmentIdInput,
 ): Promise<BootstrapPayload> => {
   const session = await requireSession();
-  if (session.role !== "admin") throw new Error("Bu işlem yalnızca yöneticiler içindir.");
+  if (!canManageBranchOps(session.role)) throw new Error("Bu işlem yalnızca yöneticiler içindir.");
   const { data, error } = await supabase
     .from("payment_installments")
     .select("is_paid")
@@ -1273,7 +1413,7 @@ export const deletePaymentInstallment = async (
   payload: PaymentInstallmentIdInput,
 ): Promise<BootstrapPayload> => {
   const session = await requireSession();
-  if (session.role !== "admin") throw new Error("Bu işlem yalnızca yöneticiler içindir.");
+  if (!canManageBranchOps(session.role)) throw new Error("Bu işlem yalnızca yöneticiler içindir.");
   const { error } = await supabase.from("payment_installments").delete().eq("id", payload.installmentId);
   if (error) throw new Error(error.message);
   return getBootstrap();
@@ -1318,7 +1458,9 @@ export const postponeReminderItem = async (
       ? "application_checklist_items"
       : payload.reminderType === "payment"
         ? "payment_installments"
-        : "communication_logs";
+        : payload.reminderType === "task"
+          ? "tasks"
+          : "communication_logs";
   const dateColumn =
     payload.reminderType === "communication" ? "next_follow_up_date" : "due_date";
 
@@ -1390,7 +1532,7 @@ export const updateStudentNote = async (
   const note = assertOk(noteData, error, "Öğrenci notu bulunamadı.");
 
   if (
-    session.role !== "admin" &&
+    !canOverrideNoteOwnership(session.role) &&
     note.author_id !== session.userId &&
     note.author_name.localeCompare(session.displayName, "tr", { sensitivity: "base" }) !== 0
   ) {
@@ -1421,7 +1563,7 @@ export const addStudentNoteAttachments = async (
   const note = assertOk(noteData, error, "Öğrenci notu bulunamadı.");
 
   if (
-    session.role !== "admin" &&
+    !canOverrideNoteOwnership(session.role) &&
     note.author_id !== session.userId &&
     note.author_name.localeCompare(session.displayName, "tr", { sensitivity: "base" }) !== 0
   ) {
@@ -1509,7 +1651,7 @@ export const deleteStudentNoteAttachment = async (
   const attachment = assertOk(data, error, "Not eki bulunamadı.");
   const note = attachment.student_notes as { author_id?: string; author_name?: string } | null;
   if (
-    session.role !== "admin" &&
+    !canOverrideNoteOwnership(session.role) &&
     note?.author_id !== session.userId &&
     note?.author_name?.localeCompare(session.displayName, "tr", { sensitivity: "base" }) !== 0
   ) {
@@ -1674,7 +1816,7 @@ export const updateReportSettings = async (
   payload: UpdateReportSettingsInput,
 ): Promise<BootstrapPayload> => {
   const session = await requireSession();
-  if (session.role !== "admin") throw new Error("Bu işlem yalnızca yöneticiler içindir.");
+  if (!isHqAdmin(session.role)) throw new Error("Bu işlem yalnızca merkez yöneticiler içindir.");
 
   const entries: Array<[string, string]> = [
     ["report_advisor_name", payload.advisorName],
@@ -1686,6 +1828,7 @@ export const updateReportSettings = async (
     ["report_candidate_term", payload.candidateTerm],
     ["report_parent_term", payload.parentTerm],
     ["report_advisor_term", payload.advisorTerm],
+    ["report_intro_template", payload.reportIntroTemplate],
     ["report_parent_intro", payload.parentReportIntro],
     ["report_finance_intro", payload.financeReportIntro],
     ["report_manager_intro", payload.managerReportIntro],
@@ -1704,7 +1847,7 @@ export const updateUiSettings = async (
   payload: UpdateUiSettingsInput,
 ): Promise<BootstrapPayload> => {
   const session = await requireSession();
-  if (session.role !== "admin") throw new Error("Bu işlem yalnızca yöneticiler içindir.");
+  if (!isHqAdmin(session.role)) throw new Error("Bu işlem yalnızca merkez yöneticiler içindir.");
   const { error } = await supabase
     .from("app_settings")
     .upsert({ key: "ui_watermark_intensity", value: String(payload.watermarkIntensity), branch_id: null });

@@ -30,6 +30,7 @@ export const crmApi = {
   openStudentNoteAttachment: cloud.openStudentNoteAttachment,
   deleteStudentNoteAttachment: cloud.deleteStudentNoteAttachment,
   createLead: cloud.createLead,
+  updateLead: cloud.updateLead,
   updateLeadStage: cloud.updateLeadStage,
   createTask: cloud.createTask,
   toggleTask: cloud.toggleTask,

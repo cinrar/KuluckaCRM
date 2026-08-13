@@ -1,7 +1,7 @@
 {
   "name": "kulucka-crm-desktop",
   "private": true,
-  "version": "0.2.8",
+  "version": "0.3.17",
   "description": "Kuluçka online masaüstü CRM (Windows + Mac, Supabase cloud)",
   "author": "Kuluçka",
   "main": "electron/main.cjs",
@@ -53,19 +53,27 @@
       "electron/**/*",
       "package.json"
     ],
-    "win": {
-      "target": [
-        "portable"
-      ],
-      "icon": "build/icon.ico"
-    },
     "mac": {
       "target": [
         "dmg",
         "zip"
       ],
       "category": "public.app-category.business",
-      "icon": "build/icon.png"
+      "icon": "build/icon.png",
+      "identity": null,
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "artifactName": "KuluckaCRM-${version}-mac-${arch}.${ext}"
+    },
+    "dmg": {
+      "artifactName": "KuluckaCRM-${version}-mac.${ext}"
+    },
+    "win": {
+      "target": [
+        "portable"
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "KuluckaCRM ${version}.${ext}"
     }
   }
 }

@@ -12,6 +12,7 @@ export interface Lead {
   stage: Stage;
   source: string;
   notes: string;
+  branchId?: string | null;
   isDeleted?: boolean;
   deletedAt?: string;
   mergedIntoLeadId?: number | null;
@@ -40,8 +41,13 @@ export interface ReportSettings {
   candidateTerm: string;
   parentTerm: string;
   advisorTerm: string;
+  /** Tüm PDF raporlarda ortak giriş metni; özel alanlar boşsa bu kullanılır. */
+  reportIntroTemplate: string;
+  /** Boş bırakılırsa reportIntroTemplate kullanılır. */
   parentReportIntro: string;
+  /** Boş bırakılırsa reportIntroTemplate kullanılır. */
   financeReportIntro: string;
+  /** Boş bırakılırsa reportIntroTemplate kullanılır. */
   managerReportIntro: string;
   reportFooterNote: string;
 }
@@ -50,6 +56,7 @@ export interface Task {
   id: number;
   title: string;
   owner: string;
+  ownerId?: string | null;
   dueDate: string;
   isDone: boolean;
   leadId: number | null;
@@ -84,6 +91,7 @@ export interface PaymentInstallment {
   id: number;
   leadId: number;
   leadName?: string;
+  branchId?: string | null;
   title: string;
   amount: number;
   dueDate: string;
@@ -112,6 +120,7 @@ export interface StudentNote {
   id: number;
   leadId: number;
   leadName?: string;
+  authorId?: string | null;
   authorName: string;
   title: string;
   content: string;
@@ -288,9 +297,24 @@ export interface UpdateLeadStageInput {
   stage: Stage;
 }
 
+export interface UpdateLeadInput {
+  leadId: number;
+  fullName: string;
+  phone: string;
+  email?: string;
+  parentName?: string;
+  studentLevel?: string;
+  targetCountry?: string;
+  programType: string;
+  stage: Stage;
+  source: string;
+  notes?: string;
+}
+
 export interface CreateTaskInput {
   title: string;
   owner?: string;
+  ownerId?: string | null;
   dueDate?: string;
   leadId?: number | null;
 }
@@ -369,7 +393,7 @@ export interface DeleteStudentNoteAttachmentInput {
   actorName?: string;
 }
 
-export type UserRole = "admin" | "teacher";
+export type UserRole = "admin" | "branch_manager" | "teacher";
 
 export interface Branch {
   id: string;
@@ -525,7 +549,7 @@ export interface CommunicationLogIdInput {
   communicationId: number;
 }
 
-export type ReminderType = "checklist" | "payment" | "communication";
+export type ReminderType = "checklist" | "payment" | "communication" | "task";
 
 export interface PostponeReminderItemInput {
   reminderType: ReminderType;

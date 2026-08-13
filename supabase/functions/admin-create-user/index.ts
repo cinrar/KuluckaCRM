@@ -6,6 +6,12 @@ const corsHeaders = {
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+type CallerProfile = {
+  role: string;
+  is_active: boolean;
+  branch_id: string | null;
+};
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
@@ -37,12 +43,18 @@ Deno.serve(async (req: Request) => {
 
     const { data: profile } = await adminClient
       .from("profiles")
-      .select("role, is_active")
+      .select("role, is_active, branch_id")
       .eq("id", userData.user.id)
       .maybeSingle();
 
-    if (!profile || profile.role !== "admin" || !profile.is_active) {
-      return new Response(JSON.stringify({ error: "Yalnızca yönetici" }), {
+    const caller = profile as CallerProfile | null;
+    const isAdmin = Boolean(caller?.is_active && caller.role === "admin");
+    const isBranchManager = Boolean(
+      caller?.is_active && caller.role === "branch_manager" && caller.branch_id,
+    );
+
+    if (!isAdmin && !isBranchManager) {
+      return new Response(JSON.stringify({ error: "Yalnızca yönetici veya şube yöneticisi" }), {
         status: 403,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
@@ -50,6 +62,28 @@ Deno.serve(async (req: Request) => {
 
     const body = await req.json();
     if (body.mode === "update-password") {
+      if (isBranchManager) {
+        const { data: target } = await adminClient
+          .from("profiles")
+          .select("role, branch_id")
+          .eq("id", body.userId)
+          .maybeSingle();
+
+        if (
+          !target ||
+          target.role !== "teacher" ||
+          target.branch_id !== caller!.branch_id
+        ) {
+          return new Response(
+            JSON.stringify({ error: "Yalnızca kendi şubenizdeki öğretmenlerin şifresini güncelleyebilirsiniz." }),
+            {
+              status: 403,
+              headers: { ...corsHeaders, "Content-Type": "application/json" },
+            },
+          );
+        }
+      }
+
       const { error } = await adminClient.auth.admin.updateUserById(body.userId, {
         password: body.password,
       });
@@ -67,8 +101,42 @@ Deno.serve(async (req: Request) => {
     const username = String(body.username || "").trim().toLowerCase();
     const displayName = String(body.displayName || "").trim();
     const password = String(body.password || "");
-    const role = body.role === "admin" ? "admin" : "teacher";
-    const branchId = body.branchId || null;
+    let role = String(body.role || "teacher");
+    let branchId = body.branchId || null;
+
+    if (isBranchManager) {
+      if (role !== "teacher") {
+        return new Response(
+          JSON.stringify({ error: "Şube yöneticisi yalnızca öğretmen hesabı oluşturabilir." }),
+          {
+            status: 403,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          },
+        );
+      }
+      role = "teacher";
+      branchId = caller!.branch_id;
+      if (!branchId) {
+        return new Response(JSON.stringify({ error: "Şube yöneticisine şube atanmamış." }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+    } else if (role !== "admin" && role !== "branch_manager" && role !== "teacher") {
+      role = "teacher";
+    }
+
+    if ((role === "branch_manager" || (isBranchManager && role === "teacher")) && !branchId) {
+      return new Response(JSON.stringify({ error: "Şube seçimi zorunludur." }), {
+        status: 400,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    if (role === "admin") {
+      branchId = branchId || null;
+    }
+
     const email = `${username}@kulucka.crm`;
 
     const { data: created, error: createError } = await adminClient.auth.admin.createUser({

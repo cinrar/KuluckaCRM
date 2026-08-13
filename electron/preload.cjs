@@ -6,4 +6,13 @@ contextBridge.exposeInMainWorld("crmDesktop", {
   openExternal: (url) => ipcRenderer.invoke("desktop:open-external", url),
   saveHtmlPdf: (payload) => ipcRenderer.invoke("desktop:save-html-pdf", payload),
   notify: (payload) => ipcRenderer.invoke("desktop:notify", payload),
+  onShortcut: (callback) => {
+    const listener = (_event, payload) => {
+      callback(payload || {});
+    };
+    ipcRenderer.on("desktop:shortcut", listener);
+    return () => {
+      ipcRenderer.removeListener("desktop:shortcut", listener);
+    };
+  },
 });

@@ -62,6 +62,9 @@ interface CrmDesktopBridge {
     title: string;
     body?: string;
   }) => Promise<{ shown: boolean; error?: string }>;
+  onShortcut: (
+    callback: (payload: { action?: string }) => void,
+  ) => () => void;
 }
 
 declare global {

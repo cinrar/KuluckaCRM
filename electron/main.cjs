@@ -1,8 +1,124 @@
-const { app, BrowserWindow, dialog, ipcMain, shell, Notification } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, shell, Notification, Menu } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
 
 let mainWindow = null;
+
+function sendShortcut(action) {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    return;
+  }
+  mainWindow.webContents.send("desktop:shortcut", { action });
+}
+
+function installApplicationMenu() {
+  const isMac = process.platform === "darwin";
+
+  const template = [
+    ...(isMac
+      ? [
+          {
+            label: app.name,
+            submenu: [
+              { role: "about" },
+              { type: "separator" },
+              { role: "services" },
+              { type: "separator" },
+              { role: "hide" },
+              { role: "hideOthers" },
+              { role: "unhide" },
+              { type: "separator" },
+              { role: "quit" },
+            ],
+          },
+        ]
+      : []),
+    {
+      label: "Dosya",
+      submenu: [
+        {
+          label: "Yeni Aday",
+          accelerator: "CmdOrCtrl+N",
+          click: () => sendShortcut("new-lead"),
+        },
+        {
+          label: "Komut Paleti",
+          accelerator: "CmdOrCtrl+K",
+          click: () => sendShortcut("command-palette"),
+        },
+        { type: "separator" },
+        isMac ? { role: "close" } : { role: "quit" },
+      ],
+    },
+    {
+      label: "Düzen",
+      submenu: [
+        { role: "undo" },
+        { role: "redo" },
+        { type: "separator" },
+        { role: "cut" },
+        { role: "copy" },
+        { role: "paste" },
+        ...(isMac ? [{ role: "pasteAndMatchStyle" }, { role: "delete" }, { role: "selectAll" }] : [
+          { role: "delete" },
+          { type: "separator" },
+          { role: "selectAll" },
+        ]),
+      ],
+    },
+    {
+      label: "Git",
+      submenu: [
+        {
+          label: "Günlük",
+          accelerator: "CmdOrCtrl+1",
+          click: () => sendShortcut("nav-group-0"),
+        },
+        {
+          label: "Aday",
+          accelerator: "CmdOrCtrl+2",
+          click: () => sendShortcut("nav-group-1"),
+        },
+        {
+          label: "Operasyon",
+          accelerator: "CmdOrCtrl+3",
+          click: () => sendShortcut("nav-group-2"),
+        },
+        {
+          label: "Yönetim",
+          accelerator: "CmdOrCtrl+4",
+          click: () => sendShortcut("nav-group-3"),
+        },
+      ],
+    },
+    {
+      label: "Görünüm",
+      submenu: [
+        { role: "reload" },
+        { role: "forceReload" },
+        { role: "toggleDevTools" },
+        { type: "separator" },
+        { role: "resetZoom" },
+        { role: "zoomIn" },
+        { role: "zoomOut" },
+        { type: "separator" },
+        { role: "togglefullscreen" },
+      ],
+    },
+    {
+      label: "Pencere",
+      submenu: [
+        { role: "minimize" },
+        { role: "zoom" },
+        ...(isMac
+          ? [{ type: "separator" }, { role: "front" }]
+          : [{ role: "close" }]),
+      ],
+    },
+  ];
+
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -26,6 +142,27 @@ function createWindow() {
   } else {
     mainWindow.loadFile(path.join(__dirname, "../dist/index.html"));
   }
+
+  // Mac'te Cmd+N varsayılan "yeni pencere" davranışını engelle, uygulamaya yönlendir
+  mainWindow.webContents.on("before-input-event", (event, input) => {
+    if (input.type !== "keyDown") {
+      return;
+    }
+    const mod = input.control || input.meta;
+    if (!mod || input.alt || input.shift) {
+      return;
+    }
+    const key = String(input.key || "").toLowerCase();
+    if (key === "n") {
+      event.preventDefault();
+      sendShortcut("new-lead");
+      return;
+    }
+    if (key === "k") {
+      event.preventDefault();
+      sendShortcut("command-palette");
+    }
+  });
 
   mainWindow.on("closed", () => {
     mainWindow = null;
@@ -162,6 +299,7 @@ function registerDesktopHandlers() {
 
 app.whenReady().then(() => {
   registerDesktopHandlers();
+  installApplicationMenu();
   createWindow();
 
   app.on("activate", () => {

@@ -39,9 +39,10 @@ jobs:
       - name: Upload Mac artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: KuluckaCRM-mac
+          name: KuluckaCRM-mac-${{ github.ref_name }}
           path: |
             release/*.dmg
+            release/*-mac*.zip
             release/*.zip
           if-no-files-found: error
 
@@ -73,6 +74,32 @@ jobs:
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
         with:
-          name: KuluckaCRM-windows
+          name: KuluckaCRM-windows-${{ github.ref_name }}
           path: release/*.exe
           if-no-files-found: error
+
+  release:
+    name: GitHub Release
+    needs: [build-mac, build-windows]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Mac artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: KuluckaCRM-mac-${{ github.ref_name }}
+          path: dist-mac
+
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: KuluckaCRM-windows-${{ github.ref_name }}
+          path: dist-win
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist-mac/*
+            dist-win/*
+          generate_release_notes: true
