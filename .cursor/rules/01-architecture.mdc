@@ -1,0 +1,17 @@
+---
+description: Respect the existing Electron, React and TypeScript application architecture
+globs: ["src/**/*", "electron/**/*", "main/**/*"]
+alwaysApply: false
+---
+# Application architecture
+
+Project context supplied by the owner: KuluckaCRM is an Electron desktop CRM using React and TypeScript, with Supabase Auth, PostgreSQL, Storage, and Row Level Security. Verify the actual repository structure before relying on this description.
+
+- Treat the current codebase as the source of truth; do not assume a conventional folder layout.
+- Keep Electron main/preload/renderer responsibilities separate. Never expose privileged Node/Electron APIs directly to renderer code.
+- Follow existing IPC, preload bridge, and error-handling conventions.
+- Keep UI components focused; place reusable business logic in the existing service/hooks/utilities layers where the project already does so.
+- Avoid adding new state-management libraries. Use the project's current state patterns.
+- Preserve Windows packaging behavior and existing macOS packaging configuration.
+- Before changing build scripts, Electron configuration, preload permissions, or packaging, inspect all related configuration files.
+- Be especially careful when editing large files such as App.tsx: locate the exact component/logic and make a narrow patch.

@@ -1,19 +1,17 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string | undefined;
-const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
-
-if (!supabaseUrl || !supabaseAnonKey) {
-  console.warn(
-    "Supabase env eksik. .env dosyasına VITE_SUPABASE_URL ve VITE_SUPABASE_ANON_KEY ekleyin.",
-  );
-}
+export const supabaseUrl =
+  (import.meta.env.VITE_SUPABASE_URL as string | undefined) ||
+  "https://gengciozlkswnqpjobjt.supabase.co";
+export const supabaseAnonKey =
+  (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined) ||
+  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImdlbmdjaW96bGtzd25xcGpvYmp0Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODQzNTYyNDcsImV4cCI6MjA5OTkzMjI0N30.icKG7vYDqYTEWjsPiz_423qzqkwaN0ffuCv6DF2yIaQ";
 
 export const isCloudConfigured = Boolean(supabaseUrl && supabaseAnonKey);
 
 export const supabase: SupabaseClient = createClient(
-  supabaseUrl || "https://placeholder.supabase.co",
-  supabaseAnonKey || "placeholder",
+  supabaseUrl,
+  supabaseAnonKey,
   {
     auth: {
       persistSession: true,

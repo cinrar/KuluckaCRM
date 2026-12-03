@@ -98,6 +98,95 @@ Deno.serve(async (req: Request) => {
       });
     }
 
+    if (body.mode === "delete-user") {
+      const targetId = String(body.userId || "");
+      if (!targetId) {
+        return new Response(JSON.stringify({ error: "Kullanıcı seçin." }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      if (targetId === userData.user.id) {
+        return new Response(JSON.stringify({ error: "Kendi hesabınızı silemezsiniz." }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      if (isBranchManager) {
+        const { data: target } = await adminClient
+          .from("profiles")
+          .select("role, branch_id")
+          .eq("id", targetId)
+          .maybeSingle();
+        if (!target || target.role !== "teacher" || target.branch_id !== caller!.branch_id) {
+          return new Response(
+            JSON.stringify({ error: "Yalnızca kendi şubenizdeki öğretmen hesaplarını silebilirsiniz." }),
+            { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+          );
+        }
+      }
+      const { error } = await adminClient.auth.admin.deleteUser(targetId);
+      if (error) {
+        return new Response(JSON.stringify({ error: error.message }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      await adminClient.from("profiles").delete().eq("id", targetId);
+      return new Response(JSON.stringify({ ok: true }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    if (body.mode === "update-user") {
+      const targetId = String(body.userId || "");
+      if (!targetId) {
+        return new Response(JSON.stringify({ error: "Kullanıcı seçin." }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      if (isBranchManager) {
+        const { data: target } = await adminClient
+          .from("profiles")
+          .select("role, branch_id")
+          .eq("id", targetId)
+          .maybeSingle();
+        if (!target || target.role !== "teacher" || target.branch_id !== caller!.branch_id) {
+          return new Response(
+            JSON.stringify({ error: "Yalnızca kendi şubenizdeki öğretmen hesaplarını güncelleyebilirsiniz." }),
+            { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+          );
+        }
+      }
+      const authPatch: { password?: string; email?: string; user_metadata?: Record<string, string> } = {};
+      if (body.password) {
+        authPatch.password = String(body.password);
+      }
+      if (body.username) {
+        const username = String(body.username).trim().toLowerCase();
+        authPatch.email = `${username}@kulucka.crm`;
+        authPatch.user_metadata = {
+          username,
+          display_name: String(body.displayName || username),
+        };
+      } else if (body.displayName) {
+        authPatch.user_metadata = { display_name: String(body.displayName) };
+      }
+      if (Object.keys(authPatch).length > 0) {
+        const { error } = await adminClient.auth.admin.updateUserById(targetId, authPatch);
+        if (error) {
+          return new Response(JSON.stringify({ error: error.message }), {
+            status: 400,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+      }
+      return new Response(JSON.stringify({ ok: true }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
     const username = String(body.username || "").trim().toLowerCase();
     const displayName = String(body.displayName || "").trim();
     const password = String(body.password || "");

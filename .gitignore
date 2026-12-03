@@ -33,3 +33,7 @@ _pdf_recover/
 *.njsproj
 *.sln
 *.sw?
+
+# Supabase CLI temp
+supabase/.temp/
+

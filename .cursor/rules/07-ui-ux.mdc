@@ -1,0 +1,14 @@
+---
+description: CRM user experience and interface consistency
+globs: ["src/**/*.{ts,tsx,css,scss}"]
+alwaysApply: false
+---
+# UI and workflow quality
+
+- Match existing CRM design patterns, spacing, typography, colors, dialogs, tables, and notifications.
+- Optimize for staff performing repeated operational tasks: clear hierarchy, few unnecessary steps, fast scanning, and predictable actions.
+- Keep destructive actions visually distinct and require confirmation when appropriate.
+- Show clear validation and actionable error messages; do not hide failures.
+- Preserve keyboard accessibility, focus management, and usable loading states.
+- Avoid introducing visual redesigns when the task asks for a functional change.
+- For appointment/communication workflows, inspect existing candidate, task, document, payment, and branch flows before designing a new interaction.

@@ -1,4 +1,5 @@
 export type Stage = "Kesfet" | "Hazirlan" | "Uret ve Gelistir" | "Basvur ve Yerles";
+export type FinanceCurrency = "TRY" | "USD" | "EUR" | "GBP";
 
 export interface Lead {
   id: number;
@@ -13,6 +14,10 @@ export interface Lead {
   source: string;
   notes: string;
   branchId?: string | null;
+  assignedTeacherId?: string | null;
+  assignedTeacherName?: string;
+  assignedTeacherIds?: string[];
+  assignedTeacherNames?: string;
   isDeleted?: boolean;
   deletedAt?: string;
   mergedIntoLeadId?: number | null;
@@ -55,6 +60,7 @@ export interface ReportSettings {
 export interface Task {
   id: number;
   title: string;
+  body?: string;
   owner: string;
   ownerId?: string | null;
   dueDate: string;
@@ -81,6 +87,7 @@ export interface ScholarshipRecord {
   scholarshipType: string;
   scholarshipPercent: number;
   scholarshipAmount: number;
+  currency: FinanceCurrency;
   status: "Degerlendirme" | "Onaylandi" | "Reddedildi";
   notes: string;
   createdAt: string;
@@ -94,6 +101,7 @@ export interface PaymentInstallment {
   branchId?: string | null;
   title: string;
   amount: number;
+  currency: FinanceCurrency;
   dueDate: string;
   isPaid: boolean;
   paidAt: string;
@@ -155,12 +163,19 @@ export interface CommunicationLog {
   id: number;
   leadId: number;
   leadName?: string;
+  leadPhone?: string;
+  leadEmail?: string;
   channel: string;
   direction: "Giden" | "Gelen";
   summary: string;
   notes: string;
   happenedAt: string;
   nextFollowUpDate: string;
+  outcome?: string;
+  nextAction?: string;
+  nextFollowUpAt?: string | null;
+  createdBy?: string | null;
+  appointmentId?: number | null;
   createdAt: string;
 }
 
@@ -276,6 +291,8 @@ export interface BootstrapPayload {
   studentNotes: StudentNote[];
   studentNoteAttachments: StudentNoteAttachment[];
   communications: CommunicationLog[];
+  calendarEntries: CalendarEntry[];
+  appointments: Appointment[];
   activityLogs: ActivityLog[];
 }
 
@@ -290,6 +307,9 @@ export interface CreateLeadInput {
   stage: Stage;
   source: string;
   notes?: string;
+  branchId?: string | null;
+  assignedTeacherId?: string | null;
+  assignedTeacherIds?: string[];
 }
 
 export interface UpdateLeadStageInput {
@@ -309,14 +329,19 @@ export interface UpdateLeadInput {
   stage: Stage;
   source: string;
   notes?: string;
+  branchId?: string | null;
+  assignedTeacherId?: string | null;
+  assignedTeacherIds?: string[];
 }
 
 export interface CreateTaskInput {
   title: string;
+  body?: string;
   owner?: string;
   ownerId?: string | null;
   dueDate?: string;
   leadId?: number | null;
+  assignedTeacherIds?: string[];
 }
 
 export interface TaskIdInput {
@@ -424,6 +449,49 @@ export interface CrmUser {
   createdAt: string;
 }
 
+export interface CalendarEntry {
+  id: number;
+  eventDate: string;
+  title: string;
+  body: string;
+  leadId: number | null;
+  leadName?: string;
+  createdAt: string;
+}
+
+export interface Appointment {
+  id: number;
+  branchId: string;
+  leadId: number;
+  leadName?: string;
+  leadPhone?: string;
+  ownerId: string;
+  ownerName?: string;
+  createdBy?: string | null;
+  kind: string;
+  mode: string;
+  startsAt: string;
+  endsAt: string;
+  status: string;
+  outcome: string;
+  notes: string;
+  reminderMinutes: number;
+  communicationId?: number | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateCalendarEntryInput {
+  eventDate: string;
+  title: string;
+  body?: string;
+  leadId?: number | null;
+}
+
+export interface CalendarEntryIdInput {
+  entryId: number;
+}
+
 export interface LoginInput {
   username: string;
   password: string;
@@ -448,6 +516,7 @@ export interface CreateUserInput {
 
 export interface UpdateUserInput {
   userId: string;
+  username?: string;
   displayName?: string;
   role?: UserRole;
   branchId?: string | null;
@@ -520,6 +589,7 @@ export interface SaveScholarshipInput {
   scholarshipType?: string;
   scholarshipPercent?: number;
   scholarshipAmount?: number;
+  currency?: FinanceCurrency;
   status?: "Degerlendirme" | "Onaylandi" | "Reddedildi";
   notes?: string;
 }
@@ -528,7 +598,18 @@ export interface CreatePaymentInstallmentInput {
   leadId: number;
   title: string;
   amount: number;
+  currency?: FinanceCurrency;
   dueDate?: string;
+}
+
+export interface CreatePaymentPlanInput {
+  leadId: number;
+  currency?: FinanceCurrency;
+  items: Array<{
+    title: string;
+    amount: number;
+    dueDate?: string;
+  }>;
 }
 
 export interface PaymentInstallmentIdInput {
@@ -543,6 +624,10 @@ export interface CreateCommunicationLogInput {
   notes?: string;
   happenedAt?: string;
   nextFollowUpDate?: string;
+  outcome?: string;
+  nextAction?: string;
+  nextFollowUpAt?: string | null;
+  appointmentId?: number | null;
 }
 
 export interface CommunicationLogIdInput {

@@ -1,4 +1,5 @@
 import * as XLSX from "xlsx";
+import { PROGRAMS } from "./cloudConstants";
 import type { CreateLeadInput, Stage } from "../types/crm";
 
 /** Google Form export: "Kuluçka Öğrenci Kayıt Bilgi Envanteri ve Tanılama Formu (Yanıtlar)" */
@@ -95,6 +96,48 @@ const NOTE_FIELDS: Array<[string, string]> = [
   [INVENTORY_HEADERS.interviewNotes, "Görüşme notları"],
 ];
 
+const NAME_COLUMN_ALIASES = [
+  INVENTORY_HEADERS.studentName,
+  "Öğrenci Adı Soyadı",
+  "Öğrenci Adı",
+  "Adı Soyadı",
+  "Ad Soyad",
+  "Ad-Soyad",
+  "İsim Soyisim",
+  "Isim Soyisim",
+  "Öğrenci",
+  "İsim",
+  "Isim",
+  "Ad",
+  "Name",
+  "Full Name",
+  "Student Name",
+];
+
+const PHONE_COLUMN_ALIASES = [
+  INVENTORY_HEADERS.parentPhone,
+  "Veli Telefon",
+  "Telefon Numarası",
+  "Telefon No",
+  "Telefon",
+  "Tel",
+  "Gsm",
+  "Phone",
+  "Mobile",
+];
+
+const PROGRAM_COLUMN_ALIASES = [
+  INVENTORY_HEADERS.topic,
+  "Program Türü",
+  "Program Turu",
+  "Program Tipi",
+  "Program Adı",
+  "Program",
+  "Program Type",
+  "Hizmet",
+  "Paket",
+];
+
 export const normalizeHeader = (value: unknown) =>
   String(value ?? "")
     .replace(/\u00a0/g, " ")
@@ -141,13 +184,106 @@ export const mapProgramType = (topic: string): string => {
   if (normalized.includes("hnd") || normalized.includes("btec")) {
     return "Pearson BTEC HND";
   }
-  if (normalized.includes("summer") || normalized.includes("accelerator")) {
+  if (normalized.includes("summer")) {
+    return "Summer Accelerator";
+  }
+  if (
+    normalized.includes("career accelerator") ||
+    normalized === "ca" ||
+    normalized.startsWith("ca ") ||
+    normalized.startsWith("ca(")
+  ) {
+    return "Career Accelerator";
+  }
+  if (normalized.includes("accelerator")) {
     return "Summer Accelerator";
   }
   if (normalized.includes("bambu") || normalized.includes("kariyer")) {
     return "Bambu Kariyer Sistemi";
   }
   return "Yurt Disi Egitim Danismanligi";
+};
+
+export const resolveProgramType = (value: string): string => {
+  const cleaned = cleanText(value);
+  if (!cleaned) {
+    return "Yurt Disi Egitim Danismanligi";
+  }
+  const normalized = cleaned.toLocaleLowerCase("tr-TR");
+  const exact = PROGRAMS.find((program) => program.toLocaleLowerCase("tr-TR") === normalized);
+  if (exact) {
+    return exact;
+  }
+  const partial = PROGRAMS.find((program) => {
+    const label = program.toLocaleLowerCase("tr-TR");
+    return normalized.includes(label) || label.includes(normalized);
+  });
+  if (partial) {
+    return partial;
+  }
+  return mapProgramType(cleaned);
+};
+
+export const nextPlaceholderPhone = (used: Set<string>): string => {
+  for (let offset = 0; offset < 100000; offset += 1) {
+    const suffix = String(1000000 + used.size + offset).slice(-7);
+    const phone = `555${suffix}`;
+    if (!used.has(phone)) {
+      return phone;
+    }
+  }
+  throw new Error("Geçici telefon üretilemedi.");
+};
+
+const findHeaderColumn = (headerIndex: Map<string, number>, aliases: string[]) => {
+  for (const alias of aliases) {
+    const columnIndex = headerIndex.get(normalizeHeader(alias));
+    if (columnIndex !== undefined) {
+      return columnIndex;
+    }
+  }
+  return undefined;
+};
+
+const findNameColumn = (headerIndex: Map<string, number>) => {
+  const exact = findHeaderColumn(headerIndex, NAME_COLUMN_ALIASES);
+  if (exact !== undefined) {
+    return exact;
+  }
+  for (const [key, columnIndex] of headerIndex) {
+    if (key.includes("veli")) {
+      continue;
+    }
+    if (
+      key.includes("ad soyad")
+      || key.includes("adı-soyad")
+      || key.includes("adi-soyad")
+      || (key.includes("öğrenci") && (key.includes("ad") || key.includes("isim")))
+    ) {
+      return columnIndex;
+    }
+  }
+  return undefined;
+};
+
+const findProgramColumn = (headerIndex: Map<string, number>) => {
+  const exact = findHeaderColumn(headerIndex, PROGRAM_COLUMN_ALIASES);
+  if (exact !== undefined) {
+    return exact;
+  }
+  for (const [key, columnIndex] of headerIndex) {
+    if (key.includes("program")) {
+      return columnIndex;
+    }
+  }
+  return undefined;
+};
+
+const cellAt = (row: unknown[], columnIndex: number | undefined) => {
+  if (columnIndex === undefined) {
+    return "";
+  }
+  return row[columnIndex];
 };
 
 export interface InventoryFieldValues {
@@ -293,6 +429,7 @@ export interface ParsedInventoryLead {
   lead: CreateLeadInput;
   phoneKey: string;
   emailKey: string;
+  placeholderPhone?: boolean;
 }
 
 export interface InventoryParseResult {
@@ -322,7 +459,7 @@ export const parseInventoryWorkbook = (buffer: ArrayBuffer, preferredSheetName?:
     raw: true,
   });
 
-  if (matrix.length < 2) {
+  if (matrix.length < 1) {
     return {
       sheetName,
       totalRows: 0,
@@ -332,75 +469,119 @@ export const parseInventoryWorkbook = (buffer: ArrayBuffer, preferredSheetName?:
     };
   }
 
-  const headerIndex = buildHeaderIndex(matrix[0] || []);
-  const requiredHeaders = [INVENTORY_HEADERS.studentName, INVENTORY_HEADERS.parentPhone];
-  const missingRequiredHeaders = requiredHeaders.filter(
-    (header) => !headerIndex.has(normalizeHeader(header)),
-  );
+  let headerRowIndex = -1;
+  let headerIndex = new Map<string, number>();
+  let nameCol: number | undefined;
+  let phoneCol: number | undefined;
+  let programCol: number | undefined;
+  for (let rowIndex = 0; rowIndex < Math.min(8, matrix.length); rowIndex += 1) {
+    const candidate = buildHeaderIndex(matrix[rowIndex] || []);
+    const foundName = findNameColumn(candidate);
+    if (foundName === undefined) {
+      continue;
+    }
+    headerRowIndex = rowIndex;
+    headerIndex = candidate;
+    nameCol = foundName;
+    phoneCol = findHeaderColumn(candidate, PHONE_COLUMN_ALIASES);
+    programCol = findProgramColumn(candidate);
+    break;
+  }
 
-  if (missingRequiredHeaders.length > 0) {
+  if (nameCol === undefined) {
     return {
       sheetName,
       totalRows: Math.max(0, matrix.length - 1),
       leads: [],
       invalidCount: Math.max(0, matrix.length - 1),
-      missingRequiredHeaders,
+      missingRequiredHeaders: ["İsim / Ad Soyad"],
     };
   }
 
+  const inventoryShape =
+    headerIndex.has(normalizeHeader(INVENTORY_HEADERS.studentName))
+    && headerIndex.has(normalizeHeader(INVENTORY_HEADERS.parentPhone));
+
   const leads: ParsedInventoryLead[] = [];
   let invalidCount = 0;
+  const dataStart = headerRowIndex + 1;
 
-  for (let rowIndex = 1; rowIndex < matrix.length; rowIndex += 1) {
+  for (let rowIndex = dataStart; rowIndex < matrix.length; rowIndex += 1) {
     const row = matrix[rowIndex] || [];
-    const fullName = cleanText(getCell(row, headerIndex, INVENTORY_HEADERS.studentName));
-    const phone = cleanText(getCell(row, headerIndex, INVENTORY_HEADERS.parentPhone));
+    const fullName = cleanText(cellAt(row, nameCol));
+    const phone = cleanText(cellAt(row, phoneCol));
     const phoneKey = normalizePhone(phone);
+    const programRaw = cleanText(cellAt(row, programCol));
 
-    if (!fullName || phoneKey.length < 7) {
+    if (!fullName) {
       invalidCount += 1;
       continue;
     }
 
-    const schoolClass = cleanText(getCell(row, headerIndex, INVENTORY_HEADERS.schoolClass));
-    const department = cleanText(getCell(row, headerIndex, INVENTORY_HEADERS.department));
-    const topic = cleanText(getCell(row, headerIndex, INVENTORY_HEADERS.topic));
-    const parentName = cleanText(getCell(row, headerIndex, INVENTORY_HEADERS.parentName));
-    const email = cleanText(getCell(row, headerIndex, INVENTORY_HEADERS.parentEmail));
-    const targetCountry = cleanText(getCell(row, headerIndex, INVENTORY_HEADERS.countryPrefs));
-
-    const noteLines: string[] = ["[Kuluçka Öğrenci Kayıt Bilgi Envanteri]"];
-    for (const [headerLabel, label] of NOTE_FIELDS) {
-      let value = getCell(row, headerIndex, headerLabel);
-      if (
-        headerLabel === INVENTORY_HEADERS.timestamp ||
-        headerLabel === INVENTORY_HEADERS.birthDate
-      ) {
-        value = excelSerialToDateLabel(value);
-      } else {
-        value = cleanText(value);
+    const placeholderPhone = phoneKey.length < 7;
+    if (inventoryShape && !placeholderPhone) {
+      const schoolClass = cleanText(getCell(row, headerIndex, INVENTORY_HEADERS.schoolClass));
+      const department = cleanText(getCell(row, headerIndex, INVENTORY_HEADERS.department));
+      const topic = cleanText(getCell(row, headerIndex, INVENTORY_HEADERS.topic));
+      const parentName = cleanText(getCell(row, headerIndex, INVENTORY_HEADERS.parentName));
+      const email = cleanText(getCell(row, headerIndex, INVENTORY_HEADERS.parentEmail));
+      const targetCountry = cleanText(getCell(row, headerIndex, INVENTORY_HEADERS.countryPrefs));
+      const noteLines: string[] = ["[Kuluçka Öğrenci Kayıt Bilgi Envanteri]"];
+      for (const [headerLabel, label] of NOTE_FIELDS) {
+        let value = getCell(row, headerIndex, headerLabel);
+        if (
+          headerLabel === INVENTORY_HEADERS.timestamp
+          || headerLabel === INVENTORY_HEADERS.birthDate
+        ) {
+          value = excelSerialToDateLabel(value);
+        } else {
+          value = cleanText(value);
+        }
+        if (!value) {
+          continue;
+        }
+        noteLines.push(`${label}: ${value}`);
       }
-      if (!value) {
-        continue;
-      }
-      noteLines.push(`${label}: ${value}`);
+      leads.push({
+        phoneKey,
+        emailKey: email.toLocaleLowerCase("tr-TR"),
+        lead: {
+          fullName,
+          phone,
+          email,
+          parentName,
+          studentLevel: [schoolClass, department].filter(Boolean).join(" | "),
+          targetCountry,
+          programType: resolveProgramType(topic || programRaw),
+          stage: "Kesfet" as Stage,
+          source: "Envanter Formu",
+          notes: noteLines.join("\n"),
+        },
+      });
+      continue;
     }
 
-    const studentLevel = [schoolClass, department].filter(Boolean).join(" | ");
-
+    const noteLines = ["[Toplu aktarım]"];
+    if (programRaw) {
+      noteLines.push(`Program (dosya): ${programRaw}`);
+    }
+    if (placeholderPhone) {
+      noteLines.push("Telefon geçici atandı; öğretmen gerçek numarayı girecek.");
+    }
     leads.push({
       phoneKey,
-      emailKey: email.toLocaleLowerCase("tr-TR"),
+      emailKey: "",
+      placeholderPhone,
       lead: {
         fullName,
-        phone,
-        email,
-        parentName,
-        studentLevel,
-        targetCountry,
-        programType: mapProgramType(topic),
+        phone: placeholderPhone ? "" : phone,
+        email: "",
+        parentName: "",
+        studentLevel: "",
+        targetCountry: "",
+        programType: resolveProgramType(programRaw),
         stage: "Kesfet" as Stage,
-        source: "Envanter Formu",
+        source: "Toplu Aktarim",
         notes: noteLines.join("\n"),
       },
     });
@@ -408,7 +589,7 @@ export const parseInventoryWorkbook = (buffer: ArrayBuffer, preferredSheetName?:
 
   return {
     sheetName,
-    totalRows: Math.max(0, matrix.length - 1),
+    totalRows: Math.max(0, matrix.length - dataStart),
     leads,
     invalidCount,
     missingRequiredHeaders: [],

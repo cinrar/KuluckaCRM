@@ -1,0 +1,17 @@
+---
+description: TypeScript and React coding conventions
+globs: ["src/**/*.{ts,tsx}", "electron/**/*.{ts,tsx}"]
+alwaysApply: false
+---
+# TypeScript and React
+
+- Keep strict types. Avoid `any`; if unavoidable, isolate it and explain why.
+- Prefer existing domain types and shared interfaces over duplicated shapes.
+- Handle `null`, `undefined`, loading, empty, and error states explicitly.
+- Do not suppress TypeScript errors with `@ts-ignore`, broad casts, or disabling checks to make a build pass.
+- Use stable React keys and correct effect dependencies.
+- Avoid effects for values that can be derived during render.
+- Prevent stale async updates and duplicate submissions using the project's established patterns.
+- Keep forms accessible: labels, keyboard support, clear validation, and actionable errors.
+- Preserve current visual language, responsive behavior, and localization conventions.
+- Do not change user-facing copy unnecessarily; use existing translation/i18n patterns if present.

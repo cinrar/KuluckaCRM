@@ -28,6 +28,8 @@ import {
   DEFAULT_REPORT_SETTINGS,
   resolveReportLogoDataUrl,
 } from "./reportTemplates";
+import { normalizeCurrency } from "./money";
+import { EMPTY_EXCHANGE_RATES, fetchExchangeRates } from "./exchangeRates";
 import type {
   AddStudentNoteAttachmentsInput,
   AddStudentNoteAttachmentsResult,
@@ -39,12 +41,17 @@ import type {
   ChecklistItemIdInput,
   CommunicationLogIdInput,
   CreateBranchInput,
+  CreateCalendarEntryInput,
+  CalendarEntry,
+  CalendarEntryIdInput,
+  Appointment,
   CreateChecklistItemInput,
   CreateCommunicationLogInput,
   CreateDocumentAttachmentInput,
   CreateDocumentAttachmentResult,
   CreateLeadInput,
   CreatePaymentInstallmentInput,
+  CreatePaymentPlanInput,
   CreateStudentNoteInput,
   CreateTaskInput,
   CreateUserInput,
@@ -59,6 +66,7 @@ import type {
   LeadIdInput,
   LoginInput,
   LoginResult,
+  PaymentInstallment,
   MergeDuplicateLeadsInput,
   PaymentInstallmentIdInput,
   PostponeReminderItemInput,
@@ -219,7 +227,85 @@ const resolveBranchId = async (explicit?: string | null) => {
   return session.branchId;
 };
 
-const logActivity = async (input: {
+const resolveAssignedTeacherId = async (
+  branchId: string,
+  assignedTeacherId?: string | null,
+): Promise<string | null> => {
+  const teacherId = String(assignedTeacherId || "").trim();
+  if (!teacherId) {
+    return null;
+  }
+
+  const { data, error } = await supabase
+    .from("profiles")
+    .select("id, role, branch_id, is_active")
+    .eq("id", teacherId)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!data || !data.is_active) {
+    throw new Error("Seçilen öğretmen hesabı bulunamadı veya pasif.");
+  }
+  if (data.role !== "teacher") {
+    throw new Error("Sorumlu olarak yalnızca öğretmen hesabı seçilebilir.");
+  }
+  if (String(data.branch_id || "") !== branchId) {
+    throw new Error("Öğretmen, seçilen şubeye ait olmalıdır.");
+  }
+  return String(data.id);
+};
+
+const resolveAssignedTeacherIds = async (
+  branchId: string,
+  assignedTeacherIds?: string[] | null,
+  fallbackId?: string | null,
+): Promise<string[]> => {
+  const raw = [
+    ...(assignedTeacherIds || []).map((id) => String(id || "").trim()),
+    String(fallbackId || "").trim(),
+  ].filter(Boolean);
+  const unique = [...new Set(raw)];
+  const resolved: string[] = [];
+  for (const teacherId of unique) {
+    const id = await resolveAssignedTeacherId(branchId, teacherId);
+    if (id) {
+      resolved.push(id);
+    }
+  }
+  return resolved;
+};
+
+const replaceLeadTeachers = async (leadId: number, teacherIds: string[]) => {
+  const { error: deleteError } = await supabase.from("lead_teachers").delete().eq("lead_id", leadId);
+  if (deleteError) throw new Error(deleteError.message);
+  if (teacherIds.length === 0) {
+    return;
+  }
+  const { error } = await supabase.from("lead_teachers").insert(
+    teacherIds.map((teacherId) => ({ lead_id: leadId, teacher_id: teacherId })),
+  );
+  if (error) throw new Error(error.message);
+};
+
+const LEGACY_PAYMENT_WRITE_CLOSED =
+  "Eski ödeme tablosuna yazma kapatıldı. Satış, taksit ve tahsilat için Finans ekranlarını kullanın.";
+
+const syncLeadBranchRecords = async (leadId: number, branchId: string) => {
+  const tables = [
+    "tasks",
+    "application_checklist_items",
+    "scholarships",
+    "document_attachments",
+    "student_notes",
+    "communication_logs",
+  ] as const;
+
+  for (const table of tables) {
+    const { error } = await supabase.from(table).update({ branch_id: branchId }).eq("lead_id", leadId);
+    if (error) throw new Error(error.message);
+  }
+};
+
+export const logActivity = async (input: {
   branchId?: string | null;
   entityType: string;
   entityId?: number | null;
@@ -241,25 +327,38 @@ const logActivity = async (input: {
   });
 };
 
-const mapLead = (row: Record<string, unknown>): Lead => ({
-  id: Number(row.id),
-  fullName: String(row.full_name || ""),
-  phone: String(row.phone || ""),
-  email: String(row.email || ""),
-  parentName: String(row.parent_name || ""),
-  studentLevel: String(row.student_level || ""),
-  targetCountry: String(row.target_country || ""),
-  programType: String(row.program_type || ""),
-  stage: row.stage as Stage,
-  source: String(row.source || ""),
-  notes: String(row.notes || ""),
-  branchId: row.branch_id ? String(row.branch_id) : null,
-  isDeleted: Boolean(row.is_deleted),
-  deletedAt: row.deleted_at ? String(row.deleted_at) : "",
-  mergedIntoLeadId: row.merged_into_lead_id ? Number(row.merged_into_lead_id) : null,
-  createdAt: String(row.created_at || ""),
-  updatedAt: String(row.updated_at || ""),
-});
+const mapLead = (row: Record<string, unknown>): Lead => {
+  const teacherRelation = (row.assigned_teacher ?? row.profiles) as
+    | { display_name?: string }
+    | { display_name?: string }[]
+    | null
+    | undefined;
+  const teacherName = Array.isArray(teacherRelation)
+    ? teacherRelation[0]?.display_name
+    : teacherRelation?.display_name;
+
+  return {
+    id: Number(row.id),
+    fullName: String(row.full_name || ""),
+    phone: String(row.phone || ""),
+    email: String(row.email || ""),
+    parentName: String(row.parent_name || ""),
+    studentLevel: String(row.student_level || ""),
+    targetCountry: String(row.target_country || ""),
+    programType: String(row.program_type || ""),
+    stage: row.stage as Stage,
+    source: String(row.source || ""),
+    notes: String(row.notes || ""),
+    branchId: row.branch_id ? String(row.branch_id) : null,
+    assignedTeacherId: row.assigned_teacher_id ? String(row.assigned_teacher_id) : null,
+    assignedTeacherName: teacherName ? String(teacherName) : undefined,
+    isDeleted: Boolean(row.is_deleted),
+    deletedAt: row.deleted_at ? String(row.deleted_at) : "",
+    mergedIntoLeadId: row.merged_into_lead_id ? Number(row.merged_into_lead_id) : null,
+    createdAt: String(row.created_at || ""),
+    updatedAt: String(row.updated_at || ""),
+  };
+};
 
 const getSettingsMap = async () => {
   const { data, error } = await supabase.from("app_settings").select("key, value");
@@ -512,6 +611,73 @@ const readDesktopFile = async (filePath: string) => {
   return window.crmDesktop.readFile(filePath);
 };
 
+const mapOpenInstallmentToPayment = (row: Record<string, unknown>): PaymentInstallment => {
+  const leadRel = row.leads as { full_name?: string } | Array<{ full_name?: string }> | null;
+  const leadName = Array.isArray(leadRel)
+    ? String(leadRel[0]?.full_name || "")
+    : String(row.lead_name || leadRel?.full_name || "");
+  return {
+    id: Number(row.id),
+    leadId: Number(row.lead_id),
+    leadName,
+    branchId: row.branch_id ? String(row.branch_id) : null,
+    title: String(row.title || ""),
+    amount: Number(row.remaining_amount ?? row.amount ?? 0),
+    currency: normalizeCurrency(row.currency),
+    dueDate: String(row.due_date || ""),
+    isPaid: false,
+    paidAt: "",
+    createdAt: String(row.created_at || row.due_date || ""),
+  };
+};
+
+const loadOpenFinancePayments = async (
+  session: AuthSession,
+): Promise<{
+  payments: PaymentInstallment[];
+  collectionRows: Array<{ isPaid: boolean; dueDate: string; amount: number; paidAt?: string }>;
+}> => {
+  if (session.role === "teacher") {
+    const { data, error } = await supabase.rpc("get_teacher_finance_deadlines");
+    if (error) throw new Error(error.message);
+    return {
+      payments: (data || []).map((row: Record<string, unknown>) => mapOpenInstallmentToPayment(row)),
+      collectionRows: [],
+    };
+  }
+
+  const yearAgo = new Date();
+  yearAgo.setFullYear(yearAgo.getFullYear() - 1);
+  const [deadlinesResult, postedResult] = await Promise.all([
+    supabase
+      .from("finance_installment_balances")
+      .select("id, lead_id, branch_id, title, remaining_amount, currency, due_date, leads(full_name)")
+      .gt("remaining_amount", 0)
+      .order("due_date", { ascending: true, nullsFirst: false })
+      .limit(500),
+    supabase
+      .from("finance_payments")
+      .select("amount, paid_at")
+      .eq("status", "posted")
+      .gte("paid_at", yearAgo.toISOString())
+      .limit(2000),
+  ]);
+  if (deadlinesResult.error) throw new Error(deadlinesResult.error.message);
+  if (postedResult.error) throw new Error(postedResult.error.message);
+
+  return {
+    payments: (deadlinesResult.data || []).map((row) =>
+      mapOpenInstallmentToPayment(row as Record<string, unknown>),
+    ),
+    collectionRows: (postedResult.data || []).map((row) => ({
+      isPaid: true,
+      dueDate: String(row.paid_at || ""),
+      amount: Number(row.amount || 0),
+      paidAt: String(row.paid_at || ""),
+    })),
+  };
+};
+
 export const getBootstrap = async (): Promise<BootstrapPayload> => {
   const session = await requireSession();
   const settings = await getSettingsMap();
@@ -522,26 +688,27 @@ export const getBootstrap = async (): Promise<BootstrapPayload> => {
     tasksResult,
     checklistResult,
     scholarshipsResult,
-    paymentsResult,
     documentsResult,
     notesResult,
     noteAttachmentsResult,
     communicationsResult,
+    calendarResult,
+    appointmentsResult,
+    leadTeachersResult,
     activityResult,
     profilesResult,
     branchesResult,
   ] = await Promise.all([
-    supabase.from("leads").select("*").order("id", { ascending: false }),
+    supabase
+      .from("leads")
+      .select("*, assigned_teacher:profiles!assigned_teacher_id(display_name)")
+      .order("id", { ascending: false }),
     supabase.from("tasks").select("*, leads(full_name)").order("id", { ascending: false }),
     supabase
       .from("application_checklist_items")
       .select("*, leads(full_name)")
       .order("id", { ascending: false }),
     supabase.from("scholarships").select("*, leads(full_name)").order("id", { ascending: false }),
-    supabase
-      .from("payment_installments")
-      .select("*, leads(full_name)")
-      .order("id", { ascending: false }),
     supabase
       .from("document_attachments")
       .select("*, leads(full_name), application_checklist_items(title)")
@@ -556,13 +723,24 @@ export const getBootstrap = async (): Promise<BootstrapPayload> => {
       .select("*, leads(full_name)")
       .order("happened_at", { ascending: false }),
     supabase
+      .from("calendar_entries")
+      .select("*, leads(full_name)")
+      .order("event_date", { ascending: false }),
+    supabase
+      .from("appointments")
+      .select("*, leads(full_name, phone), owner:profiles!owner_id(display_name)")
+      .order("starts_at", { ascending: true }),
+    supabase
+      .from("lead_teachers")
+      .select("lead_id, teacher_id, profiles!teacher_id(display_name)"),
+    supabase
       .from("activity_logs")
       .select("*, branches(name)")
       .order("created_at", { ascending: false })
       .limit(500),
     session.role === "admin"
       ? supabase.from("profiles").select("*, branches(name)").order("created_at", { ascending: true })
-      : session.role === "branch_manager" && session.branchId
+      : session.branchId
         ? supabase
             .from("profiles")
             .select("*, branches(name)")
@@ -577,11 +755,13 @@ export const getBootstrap = async (): Promise<BootstrapPayload> => {
     tasksResult,
     checklistResult,
     scholarshipsResult,
-    paymentsResult,
     documentsResult,
     notesResult,
     noteAttachmentsResult,
     communicationsResult,
+    calendarResult,
+    appointmentsResult,
+    leadTeachersResult,
     activityResult,
     profilesResult,
     branchesResult,
@@ -592,12 +772,38 @@ export const getBootstrap = async (): Promise<BootstrapPayload> => {
   }
 
   const allLeads = (leadsResult.data || []).map((row) => mapLead(row as Record<string, unknown>));
+  const teachersByLead = new Map<number, { ids: string[]; names: string[] }>();
+  for (const row of leadTeachersResult.data || []) {
+    const leadId = Number(row.lead_id);
+    const teacherId = String(row.teacher_id || "");
+    const teacherName =
+      (row.profiles as { display_name?: string } | { display_name?: string }[] | null)?.constructor === Array
+        ? (row.profiles as { display_name?: string }[])[0]?.display_name
+        : (row.profiles as { display_name?: string } | null)?.display_name;
+    const current = teachersByLead.get(leadId) || { ids: [], names: [] };
+    if (teacherId) {
+      current.ids.push(teacherId);
+    }
+    if (teacherName) {
+      current.names.push(String(teacherName));
+    }
+    teachersByLead.set(leadId, current);
+  }
+  for (const lead of allLeads) {
+    const assigned = teachersByLead.get(lead.id);
+    lead.assignedTeacherIds = assigned?.ids || (lead.assignedTeacherId ? [lead.assignedTeacherId] : []);
+    if (assigned?.names.length) {
+      lead.assignedTeacherNames = assigned.names.join(", ");
+      lead.assignedTeacherName = assigned.names.join(", ");
+    }
+  }
   const leads = allLeads.filter((lead) => !lead.isDeleted);
   const deletedLeads = allLeads.filter((lead) => lead.isDeleted);
 
   const tasks = (tasksResult.data || []).map((row) => ({
     id: Number(row.id),
     title: row.title,
+    body: row.body || "",
     owner: row.owner,
     ownerId: row.owner_id ? String(row.owner_id) : null,
     dueDate: row.due_date || "",
@@ -624,24 +830,14 @@ export const getBootstrap = async (): Promise<BootstrapPayload> => {
     scholarshipType: row.scholarship_type,
     scholarshipPercent: Number(row.scholarship_percent || 0),
     scholarshipAmount: Number(row.scholarship_amount || 0),
+    currency: normalizeCurrency(row.currency),
     status: row.status,
     notes: row.notes || "",
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }));
 
-  const payments = (paymentsResult.data || []).map((row) => ({
-    id: Number(row.id),
-    leadId: Number(row.lead_id),
-    leadName: (row.leads as { full_name?: string } | null)?.full_name || "",
-    branchId: row.branch_id ? String(row.branch_id) : null,
-    title: row.title,
-    amount: Number(row.amount || 0),
-    dueDate: row.due_date || "",
-    isPaid: Boolean(row.is_paid),
-    paidAt: row.paid_at || "",
-    createdAt: row.created_at,
-  }));
+  const { payments, collectionRows } = await loadOpenFinancePayments(session);
 
   const documents = (documentsResult.data || []).map((row) => {
     const ext = getExtension(row.original_name);
@@ -717,8 +913,58 @@ export const getBootstrap = async (): Promise<BootstrapPayload> => {
     notes: row.notes || "",
     happenedAt: row.happened_at,
     nextFollowUpDate: row.next_follow_up_date || "",
+    outcome: String(row.outcome || ""),
+    nextAction: String(row.next_action || ""),
+    nextFollowUpAt: row.next_follow_up_at ? String(row.next_follow_up_at) : null,
+    createdBy: row.created_by ? String(row.created_by) : null,
+    appointmentId: row.appointment_id ? Number(row.appointment_id) : null,
     createdAt: row.created_at,
   }));
+
+  const calendarEntries: CalendarEntry[] = (calendarResult.data || []).map((row) => ({
+    id: Number(row.id),
+    eventDate: String(row.event_date || "").slice(0, 10),
+    title: String(row.title || ""),
+    body: String(row.body || ""),
+    leadId: row.lead_id ? Number(row.lead_id) : null,
+    leadName: (row.leads as { full_name?: string } | null)?.full_name || "",
+    createdAt: String(row.created_at || ""),
+  }));
+
+  const relationDisplay = (value: unknown) => {
+    if (!value) {
+      return "";
+    }
+    if (Array.isArray(value)) {
+      return String((value[0] as { display_name?: string } | undefined)?.display_name || "");
+    }
+    return String((value as { display_name?: string }).display_name || "");
+  };
+
+  const appointments: Appointment[] = (appointmentsResult.data || []).map((row) => {
+    const lead = row.leads as { full_name?: string; phone?: string } | null;
+    return {
+      id: Number(row.id),
+      branchId: String(row.branch_id || ""),
+      leadId: Number(row.lead_id),
+      leadName: lead?.full_name || "",
+      leadPhone: lead?.phone || "",
+      ownerId: String(row.owner_id || ""),
+      ownerName: relationDisplay(row.owner),
+      createdBy: row.created_by ? String(row.created_by) : null,
+      kind: String(row.kind || ""),
+      mode: String(row.mode || ""),
+      startsAt: String(row.starts_at || ""),
+      endsAt: String(row.ends_at || ""),
+      status: String(row.status || ""),
+      outcome: String(row.outcome || ""),
+      notes: String(row.notes || ""),
+      reminderMinutes: Number(row.reminder_minutes || 30),
+      communicationId: row.communication_id ? Number(row.communication_id) : null,
+      createdAt: String(row.created_at || ""),
+      updatedAt: String(row.updated_at || ""),
+    };
+  });
 
   const activityLogs = (activityResult.data || []).map((row) => ({
     id: Number(row.id),
@@ -800,7 +1046,7 @@ export const getBootstrap = async (): Promise<BootstrapPayload> => {
         autoBackupCheckIntervalMinutes: 60,
       },
     },
-    stats: computeStats(leads, tasks, checklistItems, payments, scholarships),
+    stats: computeStats(leads, tasks, checklistItems, [...payments, ...collectionRows], scholarships),
     leads,
     deletedLeads,
     duplicateLeadGroups: buildDuplicateGroups(leads),
@@ -812,6 +1058,8 @@ export const getBootstrap = async (): Promise<BootstrapPayload> => {
     studentNotes,
     studentNoteAttachments,
     communications,
+    calendarEntries,
+    appointments,
     activityLogs,
   };
 };
@@ -934,6 +1182,7 @@ export const updateUser = async (payload: UpdateUserInput): Promise<BootstrapPay
 
   const updates: Record<string, unknown> = {};
   if (payload.displayName !== undefined) updates.display_name = payload.displayName;
+  if (payload.username !== undefined) updates.username = payload.username.trim().toLowerCase();
   if (payload.role !== undefined && isHqAdmin(session.role)) updates.role = payload.role;
   if (payload.branchId !== undefined && isHqAdmin(session.role)) updates.branch_id = payload.branchId;
   if (payload.isActive !== undefined) updates.is_active = payload.isActive;
@@ -943,17 +1192,62 @@ export const updateUser = async (payload: UpdateUserInput): Promise<BootstrapPay
     if (error) throw new Error(error.message);
   }
 
-  if (payload.password) {
+  if (payload.password || payload.username !== undefined || payload.displayName !== undefined) {
     const { error } = await supabase.functions.invoke("admin-create-user", {
       body: {
-        mode: "update-password",
+        mode: "update-user",
         userId: payload.userId,
-        password: payload.password,
+        password: payload.password || undefined,
+        username: payload.username,
+        displayName: payload.displayName,
       },
     });
     if (error) throw new Error(error.message);
   }
 
+  return getBootstrap();
+};
+
+export const deleteUser = async (payload: { userId: string }): Promise<BootstrapPayload> => {
+  const session = await requireSession();
+  if (!canManageBranchOps(session.role)) {
+    throw new Error("Bu işlem yalnızca yöneticiler içindir.");
+  }
+  if (payload.userId === session.userId) {
+    throw new Error("Kendi hesabınızı silemezsiniz.");
+  }
+
+  const { data: targetData, error: targetError } = await supabase
+    .from("profiles")
+    .select("id, role, branch_id, display_name")
+    .eq("id", payload.userId)
+    .maybeSingle();
+  const target = assertOk(targetData, targetError, "Kullanıcı bulunamadı.");
+
+  if (session.role === "branch_manager") {
+    if (!session.branchId || target.branch_id !== session.branchId) {
+      throw new Error("Yalnızca kendi şubenizdeki kullanıcıları silebilirsiniz.");
+    }
+    if (target.role !== "teacher") {
+      throw new Error("Şube yöneticisi yalnızca öğretmen hesaplarını silebilir.");
+    }
+  }
+
+  const { data: authData, error } = await supabase.functions.invoke("admin-create-user", {
+    body: { mode: "delete-user", userId: payload.userId },
+  });
+  if (error) {
+    throw new Error(error.message || "Kullanıcı silinemedi.");
+  }
+  if (authData?.error) {
+    throw new Error(String(authData.error));
+  }
+
+  await logActivity({
+    entityType: "system",
+    action: "Kullanıcı silindi",
+    detail: String(target.display_name || payload.userId),
+  });
   return getBootstrap();
 };
 
@@ -980,11 +1274,20 @@ export const createBranch = async (payload: CreateBranchInput): Promise<Bootstra
 };
 
 export const createLead = async (payload: CreateLeadInput): Promise<BootstrapPayload> => {
-  const branchId = await resolveBranchId();
+  const session = await requireSession();
+  const branchId = await resolveBranchId(payload.branchId);
+  const assignedTeacherIds = await resolveAssignedTeacherIds(
+    branchId,
+    payload.assignedTeacherIds,
+    session.role === "teacher" ? session.userId : payload.assignedTeacherId,
+  );
+  const assignedTeacherId = assignedTeacherIds[0] ?? null;
+
   const { data, error } = await supabase
     .from("leads")
     .insert({
       branch_id: branchId,
+      assigned_teacher_id: assignedTeacherId,
       full_name: payload.fullName,
       phone: payload.phone,
       email: payload.email || "",
@@ -1000,6 +1303,7 @@ export const createLead = async (payload: CreateLeadInput): Promise<BootstrapPay
     .single();
 
   const createdLead = assertOk(data, error, "Aday kaydedilemedi.");
+  await replaceLeadTeachers(Number(createdLead.id), assignedTeacherIds);
   await logActivity({
     branchId,
     entityType: "lead",
@@ -1007,6 +1311,7 @@ export const createLead = async (payload: CreateLeadInput): Promise<BootstrapPay
     leadId: Number(createdLead.id),
     leadName: payload.fullName,
     action: "Aday oluşturuldu",
+    detail: assignedTeacherId ? `Sorumlu öğretmen atandı` : undefined,
   });
   return getBootstrap();
 };
@@ -1029,14 +1334,35 @@ export const updateLeadStage = async (payload: UpdateLeadStageInput): Promise<Bo
 };
 
 export const updateLead = async (payload: UpdateLeadInput): Promise<BootstrapPayload> => {
-  await requireSession();
+  const session = await requireSession();
   if (!payload.fullName.trim() || !payload.phone.trim()) {
     throw new Error("Ad soyad ve telefon zorunludur.");
   }
 
+  const { data: existing, error: existingError } = await supabase
+    .from("leads")
+    .select("id, branch_id")
+    .eq("id", payload.leadId)
+    .maybeSingle();
+  if (existingError) throw new Error(existingError.message);
+  if (!existing) throw new Error("Aday bulunamadı.");
+
+  const previousBranchId = String(existing.branch_id || "");
+  const branchId = await resolveBranchId(
+    isHqAdmin(session.role) ? payload.branchId || previousBranchId : previousBranchId,
+  );
+  const assignedTeacherIds = await resolveAssignedTeacherIds(
+    branchId,
+    payload.assignedTeacherIds,
+    payload.assignedTeacherId,
+  );
+  const assignedTeacherId = assignedTeacherIds[0] ?? null;
+
   const { error } = await supabase
     .from("leads")
     .update({
+      branch_id: branchId,
+      assigned_teacher_id: assignedTeacherId,
       full_name: payload.fullName.trim(),
       phone: payload.phone.trim(),
       email: payload.email || "",
@@ -1051,20 +1377,31 @@ export const updateLead = async (payload: UpdateLeadInput): Promise<BootstrapPay
     })
     .eq("id", payload.leadId);
   if (error) throw new Error(error.message);
+  await replaceLeadTeachers(payload.leadId, assignedTeacherIds);
+
+  if (previousBranchId && previousBranchId !== branchId) {
+    await syncLeadBranchRecords(payload.leadId, branchId);
+  }
 
   await logActivity({
+    branchId,
     entityType: "lead",
     entityId: payload.leadId,
     leadId: payload.leadId,
     leadName: payload.fullName.trim(),
     action: "Aday bilgileri güncellendi",
+    detail:
+      previousBranchId !== branchId
+        ? `Şube güncellendi${assignedTeacherId ? " | Sorumlu öğretmen atandı" : ""}`
+        : assignedTeacherId
+          ? "Sorumlu öğretmen atandı"
+          : undefined,
   });
   return getBootstrap();
 };
 
 export const softDeleteLead = async (payload: LeadIdInput): Promise<BootstrapPayload> => {
-  const session = await requireSession();
-  if (!canManageBranchOps(session.role)) throw new Error("Bu işlem yalnızca yöneticiler içindir.");
+  await requireSession();
   const { error } = await supabase
     .from("leads")
     .update({ is_deleted: true, deleted_at: new Date().toISOString() })
@@ -1074,8 +1411,7 @@ export const softDeleteLead = async (payload: LeadIdInput): Promise<BootstrapPay
 };
 
 export const restoreLead = async (payload: LeadIdInput): Promise<BootstrapPayload> => {
-  const session = await requireSession();
-  if (!canManageBranchOps(session.role)) throw new Error("Bu işlem yalnızca yöneticiler içindir.");
+  await requireSession();
   const { error } = await supabase
     .from("leads")
     .update({ is_deleted: false, deleted_at: null })
@@ -1115,13 +1451,13 @@ export const importLeads = async (): Promise<ImportLeadsResult> => {
     return { canceled: true, summary: null, bootstrap: await getBootstrap() };
   }
 
-  const { parseInventoryWorkbook, base64ToArrayBuffer, normalizePhone } = await import("./inventoryImport");
+  const { parseInventoryWorkbook, base64ToArrayBuffer, normalizePhone, nextPlaceholderPhone } = await import("./inventoryImport");
   const file = await readDesktopFile(filePaths[0]);
   const parsed = parseInventoryWorkbook(base64ToArrayBuffer(file.base64));
 
   if (parsed.missingRequiredHeaders.length > 0) {
     throw new Error(
-      `Dosya envanter formuna uymuyor. Eksik sütunlar: ${parsed.missingRequiredHeaders.join(" | ")}`,
+      `İsim sütunu bulunamadı. Sütun adı İsim, Ad Soyad veya Öğrenci Adı-Soyadı olabilir. Eksik: ${parsed.missingRequiredHeaders.join(" | ")}`,
     );
   }
 
@@ -1148,7 +1484,12 @@ export const importLeads = async (): Promise<ImportLeadsResult> => {
   const seenEmails = new Set<string>();
 
   for (const item of parsed.leads) {
-    if (existingPhones.has(item.phoneKey) || seenPhones.has(item.phoneKey)) {
+    if (item.placeholderPhone || !item.phoneKey) {
+      const phone = nextPlaceholderPhone(existingPhones);
+      item.lead.phone = phone;
+      item.phoneKey = phone;
+      existingPhones.add(phone);
+    } else if (existingPhones.has(item.phoneKey) || seenPhones.has(item.phoneKey)) {
       duplicateCount += 1;
       continue;
     }
@@ -1228,12 +1569,22 @@ export const createTask = async (payload: CreateTaskInput): Promise<BootstrapPay
   const { error } = await supabase.from("tasks").insert({
     branch_id: branchId,
     title: payload.title,
+    body: payload.body || "",
     owner: ownerName,
     owner_id: ownerId,
     due_date: payload.dueDate || "",
     lead_id: payload.leadId ?? null,
   });
   if (error) throw new Error(error.message);
+  if (payload.leadId && payload.assignedTeacherIds && payload.assignedTeacherIds.length > 0) {
+    const { data: lead } = await supabase.from("leads").select("branch_id").eq("id", payload.leadId).single();
+    const teacherIds = await resolveAssignedTeacherIds(
+      String(lead?.branch_id || branchId),
+      payload.assignedTeacherIds,
+    );
+    await supabase.from("leads").update({ assigned_teacher_id: teacherIds[0] ?? null }).eq("id", payload.leadId);
+    await replaceLeadTeachers(payload.leadId, teacherIds);
+  }
   return getBootstrap();
 };
 
@@ -1252,6 +1603,40 @@ export const toggleTask = async (payload: TaskIdInput): Promise<BootstrapPayload
 export const deleteTask = async (payload: TaskIdInput): Promise<BootstrapPayload> => {
   await requireSession();
   const { error } = await supabase.from("tasks").delete().eq("id", payload.taskId);
+  if (error) throw new Error(error.message);
+  return getBootstrap();
+};
+
+export const createCalendarEntry = async (
+  payload: CreateCalendarEntryInput,
+): Promise<BootstrapPayload> => {
+  const session = await requireSession();
+  const title = payload.title.trim();
+  if (!title) {
+    throw new Error("Başlık zorunludur.");
+  }
+  const eventDate = String(payload.eventDate || "").slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(eventDate)) {
+    throw new Error("Geçerli bir tarih seçin.");
+  }
+  const branchId = await resolveBranchId();
+  const { error } = await supabase.from("calendar_entries").insert({
+    branch_id: branchId,
+    event_date: eventDate,
+    title,
+    body: payload.body || "",
+    lead_id: payload.leadId ?? null,
+    created_by: session.userId,
+  });
+  if (error) throw new Error(error.message);
+  return getBootstrap();
+};
+
+export const deleteCalendarEntry = async (
+  payload: CalendarEntryIdInput,
+): Promise<BootstrapPayload> => {
+  await requireSession();
+  const { error } = await supabase.from("calendar_entries").delete().eq("id", payload.entryId);
   if (error) throw new Error(error.message);
   return getBootstrap();
 };
@@ -1356,6 +1741,7 @@ export const saveScholarship = async (payload: SaveScholarshipInput): Promise<Bo
     scholarship_type: payload.scholarshipType || "Basari Bursu",
     scholarship_percent: payload.scholarshipPercent || 0,
     scholarship_amount: payload.scholarshipAmount || 0,
+    currency: normalizeCurrency(payload.currency),
     status: payload.status || "Degerlendirme",
     notes: payload.notes || "",
     updated_at: new Date().toISOString(),
@@ -1369,62 +1755,35 @@ export const saveScholarship = async (payload: SaveScholarshipInput): Promise<Bo
 };
 
 export const createPaymentInstallment = async (
-  payload: CreatePaymentInstallmentInput,
+  _payload: CreatePaymentInstallmentInput,
 ): Promise<BootstrapPayload> => {
-  const session = await requireSession();
-  if (!canManageBranchOps(session.role)) throw new Error("Bu işlem yalnızca yöneticiler içindir.");
-  const { data: lead } = await supabase.from("leads").select("branch_id").eq("id", payload.leadId).single();
-  if (!lead) throw new Error("Aday bulunamadı.");
-  const { error } = await supabase.from("payment_installments").insert({
-    branch_id: lead.branch_id,
-    lead_id: payload.leadId,
-    title: payload.title,
-    amount: payload.amount,
-    due_date: payload.dueDate || "",
-  });
-  if (error) throw new Error(error.message);
-  return getBootstrap();
+  throw new Error(LEGACY_PAYMENT_WRITE_CLOSED);
+};
+
+export const createPaymentPlan = async (_payload: CreatePaymentPlanInput): Promise<BootstrapPayload> => {
+  throw new Error(LEGACY_PAYMENT_WRITE_CLOSED);
 };
 
 export const togglePaymentInstallment = async (
-  payload: PaymentInstallmentIdInput,
+  _payload: PaymentInstallmentIdInput,
 ): Promise<BootstrapPayload> => {
-  const session = await requireSession();
-  if (!canManageBranchOps(session.role)) throw new Error("Bu işlem yalnızca yöneticiler içindir.");
-  const { data, error } = await supabase
-    .from("payment_installments")
-    .select("is_paid")
-    .eq("id", payload.installmentId)
-    .single();
-  const paymentRow = assertOk(data, error, "Taksit bulunamadı.");
-  const nextPaid = !paymentRow.is_paid;
-  const { error: updateError } = await supabase
-    .from("payment_installments")
-    .update({
-      is_paid: nextPaid,
-      paid_at: nextPaid ? new Date().toISOString() : "",
-    })
-    .eq("id", payload.installmentId);
-  if (updateError) throw new Error(updateError.message);
-  return getBootstrap();
+  throw new Error(LEGACY_PAYMENT_WRITE_CLOSED);
 };
 
 export const deletePaymentInstallment = async (
-  payload: PaymentInstallmentIdInput,
+  _payload: PaymentInstallmentIdInput,
 ): Promise<BootstrapPayload> => {
-  const session = await requireSession();
-  if (!canManageBranchOps(session.role)) throw new Error("Bu işlem yalnızca yöneticiler içindir.");
-  const { error } = await supabase.from("payment_installments").delete().eq("id", payload.installmentId);
-  if (error) throw new Error(error.message);
-  return getBootstrap();
+  throw new Error(LEGACY_PAYMENT_WRITE_CLOSED);
 };
 
 export const createCommunicationLog = async (
   payload: CreateCommunicationLogInput,
 ): Promise<BootstrapPayload> => {
-  const { data: lead } = await supabase.from("leads").select("branch_id").eq("id", payload.leadId).single();
+  const session = await requireSession();
+  const { data: lead } = await supabase.from("leads").select("branch_id, full_name").eq("id", payload.leadId).single();
   if (!lead) throw new Error("Aday bulunamadı.");
-  const { error } = await supabase.from("communication_logs").insert({
+  const followDate = payload.nextFollowUpDate || (payload.nextFollowUpAt ? String(payload.nextFollowUpAt).slice(0, 10) : "");
+  const { data, error } = await supabase.from("communication_logs").insert({
     branch_id: lead.branch_id,
     lead_id: payload.leadId,
     channel: payload.channel || "Telefon",
@@ -1432,9 +1791,23 @@ export const createCommunicationLog = async (
     summary: payload.summary,
     notes: payload.notes || "",
     happened_at: payload.happenedAt || new Date().toISOString(),
-    next_follow_up_date: payload.nextFollowUpDate || "",
-  });
+    next_follow_up_date: followDate,
+    outcome: payload.outcome || "",
+    next_action: payload.nextAction || "",
+    next_follow_up_at: payload.nextFollowUpAt || (followDate ? `${followDate}T09:00:00` : null),
+    created_by: session.userId,
+    appointment_id: payload.appointmentId || null,
+  }).select("id").single();
   if (error) throw new Error(error.message);
+  await logActivity({
+    branchId: lead.branch_id,
+    entityType: "communication",
+    entityId: data?.id ? Number(data.id) : null,
+    leadId: payload.leadId,
+    leadName: lead.full_name,
+    action: "create",
+    detail: payload.summary,
+  });
   return getBootstrap();
 };
 
@@ -1443,7 +1816,7 @@ export const clearCommunicationFollowUp = async (
 ): Promise<BootstrapPayload> => {
   const { error } = await supabase
     .from("communication_logs")
-    .update({ next_follow_up_date: "" })
+    .update({ next_follow_up_date: "", next_follow_up_at: null, next_action: "" })
     .eq("id", payload.communicationId);
   if (error) throw new Error(error.message);
   return getBootstrap();
@@ -1453,26 +1826,46 @@ export const postponeReminderItem = async (
   payload: PostponeReminderItemInput,
 ): Promise<BootstrapPayload> => {
   const days = payload.days || 1;
+  const shiftDate = (current: string) => {
+    const base = current ? new Date(current) : new Date();
+    if (Number.isNaN(base.getTime())) {
+      base.setTime(Date.now());
+    }
+    base.setDate(base.getDate() + days);
+    return base.toISOString().slice(0, 10);
+  };
+
+  if (payload.reminderType === "payment") {
+    const session = await requireSession();
+    if (!canManageBranchOps(session.role)) {
+      throw new Error("Ödeme vadesini yalnızca yöneticiler erteleyebilir.");
+    }
+    const { data, error } = await supabase
+      .from("finance_installments")
+      .select("due_date")
+      .eq("id", payload.entityId)
+      .single();
+    const reminderRow = assertOk(data, error, "Taksit bulunamadı.");
+    const nextValue = shiftDate(String(reminderRow.due_date || ""));
+    const { error: rpcError } = await supabase.rpc("reschedule_finance_installment", {
+      p_installment_id: payload.entityId,
+      p_due_date: nextValue,
+    });
+    if (rpcError) throw new Error(rpcError.message);
+    return getBootstrap();
+  }
+
   const table =
     payload.reminderType === "checklist"
       ? "application_checklist_items"
-      : payload.reminderType === "payment"
-        ? "payment_installments"
-        : payload.reminderType === "task"
-          ? "tasks"
-          : "communication_logs";
-  const dateColumn =
-    payload.reminderType === "communication" ? "next_follow_up_date" : "due_date";
+      : payload.reminderType === "task"
+        ? "tasks"
+        : "communication_logs";
+  const dateColumn = payload.reminderType === "communication" ? "next_follow_up_date" : "due_date";
 
   const { data, error } = await supabase.from(table).select(dateColumn).eq("id", payload.entityId).single();
   const reminderRow = assertOk(data, error, "Hatırlatma kaydı bulunamadı.");
-  const current = String((reminderRow as Record<string, string>)[dateColumn] || "");
-  const base = current ? new Date(current) : new Date();
-  if (Number.isNaN(base.getTime())) {
-    base.setTime(Date.now());
-  }
-  base.setDate(base.getDate() + days);
-  const nextValue = base.toISOString().slice(0, 10);
+  const nextValue = shiftDate(String((reminderRow as Record<string, string>)[dateColumn] || ""));
   const { error: updateError } = await supabase
     .from(table)
     .update({ [dateColumn]: nextValue })
@@ -1484,8 +1877,24 @@ export const postponeReminderItem = async (
 export const deleteCommunicationLog = async (
   payload: CommunicationLogIdInput,
 ): Promise<BootstrapPayload> => {
+  const { data: row } = await supabase
+    .from("communication_logs")
+    .select("id, lead_id, branch_id, summary, leads(full_name)")
+    .eq("id", payload.communicationId)
+    .maybeSingle();
   const { error } = await supabase.from("communication_logs").delete().eq("id", payload.communicationId);
   if (error) throw new Error(error.message);
+  if (row) {
+    await logActivity({
+      branchId: row.branch_id,
+      entityType: "communication",
+      entityId: Number(row.id),
+      leadId: Number(row.lead_id),
+      leadName: (row.leads as { full_name?: string } | null)?.full_name || "",
+      action: "delete",
+      detail: String(row.summary || ""),
+    });
+  }
   return getBootstrap();
 };
 
@@ -1917,12 +2326,20 @@ export const exportFinanceReport = async (payload: ExportFinanceReportInput) => 
       .filter((item) => item.leadId === payload.leadId)
       .sort((a, b) => b.id - a.id)[0] || null;
 
+  let rates = EMPTY_EXCHANGE_RATES;
+  try {
+    rates = await fetchExchangeRates();
+  } catch {
+    rates = EMPTY_EXCHANGE_RATES;
+  }
+
   const html = buildFinanceReportHtml({
     lead,
     scholarship,
     payments,
     branding,
     mode: payload.mode || "parent",
+    rates,
   });
 
   const safeLeadName = safeFilePart(lead.fullName, `aday-${lead.id}`);
@@ -1956,6 +2373,17 @@ export const exportManagerSummaryReport = async () => {
   const html = buildManagerSummaryReportHtml({
     stats: bootstrap.stats,
     branding,
+    comms: {
+      communications: bootstrap.communications.length,
+      appointments: (bootstrap.appointments || []).length,
+      overdueFollowUps: bootstrap.communications.filter((row) => {
+        const follow = row.nextFollowUpAt || row.nextFollowUpDate;
+        if (!follow) {
+          return false;
+        }
+        return follow.slice(0, 10) < new Date().toISOString().slice(0, 10);
+      }).length,
+    },
   });
 
   const defaultFileName = `yonetici-ozet-raporu-${new Date().toISOString().slice(0, 10)}.pdf`;
