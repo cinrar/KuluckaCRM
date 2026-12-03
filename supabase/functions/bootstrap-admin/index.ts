@@ -48,6 +48,7 @@ Deno.serve(async (req: Request) => {
 
     const email = `${username}@kulucka.crm`;
 
+    // Do not put role/branch in auth metadata; assign admin only via service-role profile upsert below.
     const { data: created, error: createError } = await adminClient.auth.admin.createUser({
       email,
       password,
@@ -55,8 +56,6 @@ Deno.serve(async (req: Request) => {
       user_metadata: {
         username,
         display_name: displayName,
-        role: "admin",
-        branch_id: "00000000-0000-4000-8000-000000000001",
       },
     });
 

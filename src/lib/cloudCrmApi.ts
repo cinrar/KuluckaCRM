@@ -1183,8 +1183,22 @@ export const updateUser = async (payload: UpdateUserInput): Promise<BootstrapPay
   const updates: Record<string, unknown> = {};
   if (payload.displayName !== undefined) updates.display_name = payload.displayName;
   if (payload.username !== undefined) updates.username = payload.username.trim().toLowerCase();
-  if (payload.role !== undefined && isHqAdmin(session.role)) updates.role = payload.role;
-  if (payload.branchId !== undefined && isHqAdmin(session.role)) updates.branch_id = payload.branchId;
+  // Privileged columns are written only for HQ admin; RLS + DB trigger also block self-escalation.
+  // Branch managers may still submit role/branch in the form payload; those values are ignored unless admin.
+  if (payload.role !== undefined) {
+    if (isHqAdmin(session.role)) {
+      updates.role = payload.role;
+    } else if (!(session.role === "branch_manager" && payload.role === "teacher")) {
+      throw new Error("Rol yalnızca merkez yönetici tarafından değiştirilebilir.");
+    }
+  }
+  if (payload.branchId !== undefined) {
+    if (isHqAdmin(session.role)) {
+      updates.branch_id = payload.branchId;
+    } else if (!(session.role === "branch_manager" && payload.branchId === session.branchId)) {
+      throw new Error("Şube ataması yalnızca merkez yönetici tarafından değiştirilebilir.");
+    }
+  }
   if (payload.isActive !== undefined) updates.is_active = payload.isActive;
 
   if (Object.keys(updates).length > 0) {

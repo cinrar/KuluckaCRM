@@ -228,6 +228,8 @@ Deno.serve(async (req: Request) => {
 
     const email = `${username}@kulucka.crm`;
 
+    // Role/branch must not come from auth metadata (client-controllable).
+    // handle_new_user always inserts teacher/null; privileged values are set only via this service-role upsert.
     const { data: created, error: createError } = await adminClient.auth.admin.createUser({
       email,
       password,
@@ -235,8 +237,6 @@ Deno.serve(async (req: Request) => {
       user_metadata: {
         username,
         display_name: displayName,
-        role,
-        branch_id: branchId || "",
       },
     });
 
