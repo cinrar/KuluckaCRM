@@ -1,8 +1,157 @@
 const { app, BrowserWindow, dialog, ipcMain, shell, Notification, Menu } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
+const { autoUpdater } = require("electron-updater");
 
 let mainWindow = null;
+let updateCheckFromMenu = false;
+
+function sendShortcut(action) {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    return;
+  }
+  mainWindow.webContents.send("desktop:shortcut", { action });
+}
+
+const GITHUB_REPO = "cinrar/KuluckaCRM";
+const isMac = process.platform === "darwin";
+
+async function openMacReleaseInstaller(version) {
+  const tag = version ? `v${String(version).replace(/^v/i, "")}` : "";
+  let url = tag
+    ? `https://github.com/${GITHUB_REPO}/releases/tag/${tag}`
+    : `https://github.com/${GITHUB_REPO}/releases/latest`;
+  try {
+    const api = tag
+      ? `https://api.github.com/repos/${GITHUB_REPO}/releases/tags/${tag}`
+      : `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
+    const response = await fetch(api, { headers: { "User-Agent": "KuluckaCRM" } });
+    if (response.ok) {
+      const data = await response.json();
+      const dmg = (data.assets || []).find((asset) => /\.dmg$/i.test(asset.name || ""));
+      if (dmg && dmg.browser_download_url) {
+        url = dmg.browser_download_url;
+      }
+    }
+  } catch (error) {
+    console.error("openMacReleaseInstaller", error);
+  }
+  await shell.openExternal(url);
+}
+
+function checkForAppUpdates(fromMenu = false) {
+  if (process.env.VITE_DEV_SERVER_URL || !app.isPackaged) {
+    if (fromMenu) {
+      void dialog.showMessageBox({
+        type: "info",
+        title: "Güncelleme",
+        message: "Geliştirme modunda güncelleme aranmaz.",
+      });
+    }
+    return;
+  }
+  updateCheckFromMenu = fromMenu;
+  void autoUpdater.checkForUpdates().catch((error) => {
+    console.error("checkForUpdates", error);
+    if (fromMenu) {
+      void dialog.showMessageBox({
+        type: "error",
+        title: "Güncelleme",
+        message: "Güncelleme kontrol edilemedi.",
+        detail: error instanceof Error ? error.message : String(error),
+      });
+    }
+  });
+}
+
+function setupAutoUpdates() {
+  if (process.env.VITE_DEV_SERVER_URL || !app.isPackaged) {
+    return;
+  }
+
+  // Unsigned Mac builds cannot install via Squirrel; offer the DMG instead.
+  autoUpdater.autoDownload = !isMac;
+  autoUpdater.autoInstallOnAppQuit = !isMac;
+
+  autoUpdater.on("update-available", (info) => {
+    const version = info && info.version ? String(info.version) : "";
+    if (isMac) {
+      void dialog
+        .showMessageBox(mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined, {
+          type: "info",
+          title: "Güncelleme var",
+          message: version ? `KuluckaCRM ${version} hazır.` : "Yeni sürüm hazır.",
+          detail: "Mac’te otomatik kurulum için Apple imzası gerekir. DMG’yi indirip Applications’a sürükleyin; sonra Cmd+Q ile eski uygulamayı kapatın.",
+          buttons: ["DMG indir", "Sonra"],
+          defaultId: 0,
+          cancelId: 1,
+        })
+        .then(({ response }) => {
+          if (response === 0) {
+            void openMacReleaseInstaller(version);
+          }
+        });
+      return;
+    }
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      return;
+    }
+    void dialog.showMessageBox(mainWindow, {
+      type: "info",
+      title: "Güncelleme var",
+      message: version ? `KuluckaCRM ${version} indiriliyor.` : "Güncelleme indiriliyor.",
+      buttons: ["Tamam"],
+    });
+  });
+
+  autoUpdater.on("update-not-available", () => {
+    if (!updateCheckFromMenu) {
+      return;
+    }
+    updateCheckFromMenu = false;
+    void dialog.showMessageBox({
+      type: "info",
+      title: "Güncelleme",
+      message: "Uygulama güncel.",
+    });
+  });
+
+  autoUpdater.on("update-downloaded", (info) => {
+    if (isMac) {
+      return;
+    }
+    const version = info && info.version ? String(info.version) : "";
+    void dialog
+      .showMessageBox(mainWindow || undefined, {
+        type: "info",
+        title: "Güncelleme hazır",
+        message: version ? `KuluckaCRM ${version} indirildi.` : "Güncelleme indirildi.",
+        detail: "Uygulamayı şimdi yeniden başlatarak güncelleyebilirsiniz.",
+        buttons: ["Şimdi güncelle", "Sonra"],
+        defaultId: 0,
+        cancelId: 1,
+      })
+      .then(({ response }) => {
+        if (response === 0) {
+          autoUpdater.quitAndInstall(false, true);
+        }
+      });
+  });
+
+  autoUpdater.on("error", (error) => {
+    console.error("autoUpdater", error);
+    if (isMac || updateCheckFromMenu) {
+      void dialog.showMessageBox({
+        type: "error",
+        title: "Güncelleme",
+        message: "Güncelleme sırasında bir hata oluştu.",
+        detail: error instanceof Error ? error.message : String(error),
+      });
+    }
+  });
+
+  checkForAppUpdates(false);
+}
 
 function sendShortcut(action) {
   if (!mainWindow || mainWindow.isDestroyed()) {
@@ -103,6 +252,21 @@ function installApplicationMenu() {
         { role: "zoomOut" },
         { type: "separator" },
         { role: "togglefullscreen" },
+      ],
+    },
+    {
+      label: "Yardım",
+      submenu: [
+        {
+          label: "Kullanım kılavuzu",
+          accelerator: "F1",
+          click: () => sendShortcut("open-help"),
+        },
+        { type: "separator" },
+        {
+          label: "Güncellemeleri denetle",
+          click: () => checkForAppUpdates(true),
+        },
       ],
     },
     {
@@ -295,12 +459,26 @@ function registerDesktopHandlers() {
     notification.show();
     return { shown: true };
   });
+
+  ipcMain.handle("desktop:fetch-text", async (_event, rawUrl) => {
+    const parsed = new URL(String(rawUrl || ""));
+    const allowedHosts = new Set(["www.tcmb.gov.tr", "open.er-api.com"]);
+    if (parsed.protocol !== "https:" || !allowedHosts.has(parsed.hostname)) {
+      throw new Error("Bu adresten kur alınamaz.");
+    }
+    const response = await fetch(parsed.toString());
+    if (!response.ok) {
+      throw new Error(`Kur servisi yanıt vermedi (${response.status}).`);
+    }
+    return { text: await response.text(), url: parsed.toString() };
+  });
 }
 
 app.whenReady().then(() => {
   registerDesktopHandlers();
   installApplicationMenu();
   createWindow();
+  setupAutoUpdates();
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) {

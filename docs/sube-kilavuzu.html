@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>KuluckaCRM — Şube Öğreticisi</title>
+  <style>
+    :root { color-scheme: light; }
+    body {
+      margin: 0 auto;
+      max-width: 760px;
+      padding: 32px 24px 64px;
+      font: 16px/1.55 Georgia, "Times New Roman", serif;
+      color: #1a1a1a;
+    }
+    h1 { font-size: 1.8rem; margin: 0 0 8px; }
+    h2 { font-size: 1.2rem; margin: 32px 0 10px; border-bottom: 1px solid #ccc; padding-bottom: 4px; }
+    h3 { font-size: 1.05rem; margin: 20px 0 8px; }
+    p, li { margin: 0 0 8px; }
+    ol, ul { padding-left: 22px; }
+    .lede { color: #444; margin-bottom: 24px; }
+    .box {
+      border: 1px solid #cfcfcf;
+      padding: 12px 14px;
+      margin: 14px 0;
+      background: #f7f7f7;
+    }
+    .box strong { display: block; margin-bottom: 4px; }
+    a { color: #0b57d0; }
+    code, .path {
+      font-family: Consolas, "Courier New", monospace;
+      font-size: 0.92em;
+      background: #eee;
+      padding: 1px 5px;
+    }
+    table { border-collapse: collapse; width: 100%; margin: 10px 0 16px; font-size: 0.95rem; }
+    th, td { border: 1px solid #ccc; padding: 7px 8px; text-align: left; vertical-align: top; }
+    th { background: #f0f0f0; }
+    footer { margin-top: 40px; font-size: 0.9rem; color: #555; }
+    @media print {
+      body { padding: 0; max-width: none; }
+      a { color: inherit; text-decoration: none; }
+      .box { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <h1>KuluckaCRM şube öğreticisi</h1>
+  <p class="lede">
+    Bu kılavuz başka şehirdeki şubeler içindir. Veriler buluttadır; her şube kendi internetiyle aynı sisteme bağlanır.
+    Kurulum dosyasını bir kez kurmanız yeter. Yeni sürümlerde Windows’ta uygulama kendi güncellenir.
+  </p>
+
+  <h2>1. Kurulum</h2>
+  <h3>Windows</h3>
+  <ol>
+    <li>Merkezin gönderdiği adresi açın: <a href="https://github.com/cinrar/KuluckaCRM/releases/latest">github.com/cinrar/KuluckaCRM/releases/latest</a></li>
+    <li><strong>KuluckaCRM-Setup-….exe</strong> dosyasını indirin (portable / tek exe değil).</li>
+    <li>Çalıştırın, kurun, masaüstündeki KuluckaCRM simgesinden açın.</li>
+  </ol>
+  <div class="box">
+    <strong>Eski portable exe kullanıyorsanız</strong>
+    Onu silin ve Setup ile yeniden kurun. Portable otomatik güncelleme almaz.
+  </div>
+
+  <h3>Mac</h3>
+  <ol>
+    <li>Aynı sayfadan <strong>.dmg</strong> dosyasını indirin.</li>
+    <li>Açıp KuluckaCRM’i Applications klasörüne sürükleyin.</li>
+    <li>“Tanınmayan geliştirici” derse: Sistem Ayarları → Gizlilik ve Güvenlik → Yine de Aç.</li>
+    <li>Uygulamayı kapatırken kırmızı düğme yetmez; <strong>Cmd + Q</strong> kullanın.</li>
+  </ol>
+
+  <h2>2. Giriş</h2>
+  <ol>
+    <li>Merkezin verdiği <strong>kullanıcı adı</strong> ve <strong>şifre</strong> ile girin.</li>
+    <li>İnternet gerekir. Veriler bu bilgisayarda değil, ortak bulutta durur.</li>
+    <li>Şifrenizi kimseyle paylaşmayın. Unutursanız merkeze yazın; sıfırlanır.</li>
+  </ol>
+
+  <h2>3. Kim neyi görür</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Rol</th>
+        <th>Ne yapar</th>
+        <th>Görmediği yerler</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Öğretmen</td>
+        <td>Kendi adayları, iletişim, görev, evrak, not, checklist. Yeni aday ekleyebilir; aday kendi şubesine ve kendisine yazılır.</td>
+        <td>Finans, kullanıcı yönetimi, diğer öğretmenlerin tüm kayıtları</td>
+      </tr>
+      <tr>
+        <td>Şube yöneticisi</td>
+        <td>Şubenin adayları, iletişim, operasyon, finans (satış / tahsilat / cari), şubedeki öğretmen hesapları</td>
+        <td>Tüm Türkiye şubeleri, yedekleme, genel ayarlar</td>
+      </tr>
+      <tr>
+        <td>Merkez yönetici</td>
+        <td>Tüm şubeler, kullanıcı ve şube açma, yedekleme, ayarlar</td>
+        <td>—</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>4. Menü (üstten)</h2>
+  <ul>
+    <li><strong>Günlük</strong> — Dashboard (bugün ne yapılacak), İletişim merkezi (arama, WhatsApp, randevu, takvim)</li>
+    <li><strong>Aday</strong> — Aday listesi, yeni aday. Yönetici: Veri (Excel yükleme, çöp kutusu)</li>
+    <li><strong>Operasyon</strong> — Görevler, evrak, notlar, checklist</li>
+    <li><strong>Finans</strong> — (yönetici) Cari / aday finans, satış, tahsilat, taksit, kasa</li>
+    <li><strong>Yönetim</strong> — (yönetici) Kullanıcılar. Merkez: ayarlar ve yedekleme</li>
+  </ul>
+  <p>Kısayollar: <span class="path">Ctrl + N</span> (Mac’te <span class="path">⌘ N</span>) yeni aday, <span class="path">Ctrl + K</span> komut paleti.</p>
+
+  <h2>5. Öğretmen — günlük iş</h2>
+  <ol>
+    <li><strong>Dashboard</strong>’a bakın: bugün, gecikmiş, bu hafta. Karta tıklayınca ilgili yere gider.</li>
+    <li><strong>Adaylar → + Yeni Aday</strong> ile kayıt açın. Ad soyad ve program yeter; telefon yoksa sonra düzeltilir.</li>
+    <li>Adayı arayınca <strong>Günlük → İletişim merkezi</strong>: sonucu (ulaşıldı / randevu / tekrar ara) yazın.</li>
+    <li>Takip tarihi verin; Dashboard ve iletişim listesinde görünür.</li>
+    <li>Evrak, not ve checklist aday kartından veya Operasyon menüsünden işlenir.</li>
+  </ol>
+  <div class="box">
+    <strong>Kural</strong>
+    Konuşmayı yalnızca telefonla bırakmayın. Her önemli arama/WhatsApp için iletişim kaydı açın ki merkez ve şube yöneticisi görsün.
+  </div>
+
+  <h2>6. Şube yöneticisi — ek işler</h2>
+  <h3>Öğretmen hesabı</h3>
+  <p>Yönetim → Kullanıcılar. Yalnızca kendi şubenize öğretmen ekleyebilirsiniz. Şifreyi öğretmene ayrı iletin.</p>
+  <h3>Satış ve tahsilat</h3>
+  <ol>
+    <li>Finans → <strong>Cari / Aday Finans</strong></li>
+    <li>Öğrenciyi seçin</li>
+    <li><strong>Yeni satış</strong> → taslak → ödeme planını onaylayın</li>
+    <li>Para gelince <strong>Tahsilat</strong>; gerekirse <strong>İade</strong></li>
+    <li>Yanlış satış: Sil (çöp kutusu). Geri almak için Satışlar filtresinde Çöp kutusu veya Veri → Çöp Kutusu</li>
+  </ol>
+  <p>Onaylı satışı düzenlemek için listeden <strong>Düzenle</strong>. Net tutar tahsilattan küçük olamaz.</p>
+  <h3>Excel ile aday yükleme</h3>
+  <p>Aday → Veri → Excel seçin. İsim + program yeter. Telefon yoksa geçici 555 numarası yazılır; öğretmen düzeltir.</p>
+
+  <h2>7. Güncelleme</h2>
+  <ul>
+    <li><strong>Windows:</strong> uygulamayı kapatıp açın. “Güncelleme var / Şimdi güncelle” gelirse kabul edin. Yeni Setup atılmaz.</li>
+    <li><strong>Mac:</strong> Yardım → Güncellemeleri denetle. DMG indir derse indirip Applications’a koyun, Cmd + Q ile eskisini kapatın.</li>
+  </ul>
+
+  <h2>8. Sık sorunlar</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Sorun</th>
+        <th>Ne yapın</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Giriş olmuyor</td>
+        <td>İnterneti kontrol edin. Kullanıcı adını küçük/büyük harf dikkat ederek yazın. Olmazsa merkeze bildirin.</td>
+      </tr>
+      <tr>
+        <td>Aday görünmüyor</td>
+        <td>Öğretmen yalnızca kendisine atananları görür. Şube yöneticisi şubedekilerin hepsini görür.</td>
+      </tr>
+      <tr>
+        <td>Finans menüsü yok</td>
+        <td>Öğretmen hesabındasınızdır. Satış için şube yöneticisi veya merkez gerekir.</td>
+      </tr>
+      <tr>
+        <td>Windows güncelleme gelmiyor</td>
+        <td>Hâlâ portable exe olabilir. Setup ile kurun.</td>
+      </tr>
+      <tr>
+        <td>Mac açılmıyor</td>
+        <td>Sistem Ayarları → Gizlilik ve Güvenlik → Yine de Aç.</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>9. Merkeze ne zaman yazın</h2>
+  <ul>
+    <li>Yeni öğretmen / şifre sıfırlama</li>
+    <li>Yanlış şubeye düşen aday</li>
+    <li>Kurulum veya güncelleme takılırsa</li>
+  </ul>
+
+  <footer>
+    KuluckaCRM masaüstü uygulaması · Kurulum:
+    <a href="https://github.com/cinrar/KuluckaCRM/releases/latest">https://github.com/cinrar/KuluckaCRM/releases/latest</a>
+  </footer>
+</body>
+</html>

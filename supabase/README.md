@@ -9,8 +9,8 @@
 ## İlk kurulum
 
 1. Uygulamayı açın.
-2. Login ekranında **İlk yöneticiyi oluştur** düğmesine basın.
-3. `admin` / `kulucka2026` ile giriş yapın.
+2. Kullanıcı adı ve şifrenizi yazın, **İlk yöneticiyi oluştur** düğmesine basın.
+3. Aynı bilgilerle giriş yapın.
 4. Ayarlar > Şube Yönetimi ile bayi ekleyin.
 5. Kullanıcıları ilgili şubeye atayın.
 

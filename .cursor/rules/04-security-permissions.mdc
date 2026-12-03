@@ -1,0 +1,21 @@
+---
+description: CRM roles, branch scoping, authorization and privacy
+globs: ["src/**/*", "supabase/**/*", "**/*.sql"]
+alwaysApply: false
+---
+# Security and permissions
+
+Known business roles (verify against current code/schema):
+- `admin`: central management; can access all branches.
+- `branch_manager`: manager scoped to their branch.
+- `teacher`: teacher scoped to their branch and permitted workflows.
+
+Important:
+- Do not invent an `employee` role. If the UI or legacy data uses the word “employee”, verify what it means in the current implementation; owner context says finance employee records refer to teachers.
+- Branch-owned records use `branch_id` in the known project model. Verify each table and policy before using it.
+- Enforce authorization on the server/database side through RLS or trusted backend logic. Hiding a button is not authorization.
+- Never trust a role, branch ID, user ID, amount, or permission sent by the client without validating it against authenticated identity and trusted data.
+- Check both read and write access, including update/delete and indirect access through joins, RPCs, Storage, exports, and reports.
+- Avoid leaking another branch's records through search, counts, autocomplete, dropdowns, logs, or error messages.
+- Preserve least privilege. Do not broaden access to solve a single user's issue.
+- Include negative tests: a user from branch A must not read or mutate branch B data unless explicitly authorized as admin.
