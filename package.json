@@ -1,7 +1,7 @@
 {
   "name": "kulucka-crm-desktop",
   "private": true,
-  "version": "0.3.17",
+  "version": "0.3.46",
   "description": "Kuluçka online masaüstü CRM (Windows + Mac, Supabase cloud)",
   "author": "Kuluçka",
   "main": "electron/main.cjs",
@@ -11,10 +11,13 @@
     "dev:renderer": "vite",
     "dev:electron": "wait-on tcp:5173 && cross-env VITE_DEV_SERVER_URL=http://localhost:5173 electron .",
     "build": "tsc -b && vite build",
-    "build:desktop": "npm run build && electron-builder --win portable",
-    "build:desktop:win": "npm run build && electron-builder --win portable",
+    "build:desktop": "npm run build && electron-builder --win nsis",
+    "build:desktop:win": "npm run build && electron-builder --win nsis",
+    "build:desktop:win:portable": "npm run build && electron-builder --win portable",
     "build:desktop:mac": "npm run build && electron-builder --mac dmg zip",
-    "build:desktop:all": "npm run build && electron-builder --win portable --mac dmg zip",
+    "build:desktop:all": "npm run build && electron-builder --win nsis --mac dmg zip",
+    "release:win": "npm run build && electron-builder --win nsis --publish always",
+    "release:mac": "npm run build && electron-builder --mac dmg zip --publish always",
     "migrate:sqlite": "node scripts/migrate-sqlite-to-supabase.mjs",
     "start": "electron .",
     "lint": "oxlint",
@@ -22,6 +25,7 @@
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.90.1",
+    "electron-updater": "^6.8.9",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
     "xlsx": "^0.18.5",
@@ -53,6 +57,12 @@
       "electron/**/*",
       "package.json"
     ],
+    "publish": {
+      "provider": "github",
+      "owner": "cinrar",
+      "repo": "KuluckaCRM",
+      "releaseType": "release"
+    },
     "mac": {
       "target": [
         "dmg",
@@ -70,10 +80,20 @@
     },
     "win": {
       "target": [
-        "portable"
+        "nsis"
       ],
       "icon": "build/icon.ico",
-      "artifactName": "KuluckaCRM ${version}.${ext}"
+      "artifactName": "KuluckaCRM Setup ${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "KuluckaCRM",
+      "uninstallDisplayName": "KuluckaCRM",
+      "artifactName": "KuluckaCRM Setup ${version}.${ext}"
     }
   }
 }

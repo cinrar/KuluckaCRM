@@ -3,6 +3,7 @@ import type { CSSProperties, ChangeEvent, FormEvent } from "react";
 import { createPortal } from "react-dom";
 import "./App.css";
 import { crmApi } from "./lib/crmApi";
+import { supabaseUrl } from "./lib/supabaseClient";
 import {
   buildCalendarEvents,
   buildReminderNotificationKey,
@@ -20,6 +21,33 @@ import {
   DEFAULT_REPORT_SETTINGS,
   resolveReportLogoDataUrl,
 } from "./lib/reportTemplates";
+import { LeadLookupBar } from "./components/LeadLookupBar";
+import { TeacherChipPicker } from "./components/TeacherChipPicker";
+import { FinanceWorkspace } from "./features/finance/FinanceWorkspace";
+import { DeletedSalesTrash } from "./features/finance/components/DeletedSalesTrash";
+import { LeadFinanceSummaryCard } from "./features/finance/components/LeadFinanceSummaryCard";
+import { FINANCE_PAGE_IDS, FINANCE_PAGE_LABELS, type FinancePageId } from "./features/finance/types";
+import { CommsWorkspace } from "./features/comms/CommsWorkspace";
+import { HelpWorkspace } from "./features/help/HelpWorkspace";
+import type { CommsIntent } from "./features/comms/types";
+import { useExchangeRates } from "./hooks/useExchangeRates";
+import { useLiveCrmSync } from "./hooks/useLiveCrmSync";
+import {
+  CURRENCY_LABELS,
+  CURRENCY_SYMBOLS,
+  FINANCE_CURRENCIES,
+  formatMoney,
+  formatMoneyWithTry,
+  toTry,
+  type FinanceCurrency,
+} from "./lib/money";
+import {
+  createLeadLookupMap,
+  EMPTY_LEAD_LOOKUP,
+  recordMatchesLeadLookup,
+  type LeadLookupKey,
+  type LeadLookupState,
+} from "./lib/leadLookup";
 import type {
   AddStudentNoteAttachmentsResult,
   ApplyRequiredDocumentTemplatesResult,
@@ -28,9 +56,7 @@ import type {
   CreateDocumentAttachmentInput,
   CreateChecklistItemInput,
   CreateLeadInput,
-  CreatePaymentInstallmentInput,
   CreateStudentNoteInput,
-  FinanceReportMode,
   InstitutionTone,
   ImportLeadsResult,
   CreateTaskInput,
@@ -60,56 +86,54 @@ type ActiveTab =
   | "documents"
   | "studentNotes"
   | "checklist"
-  | "finance"
   | "activity"
   | "backup"
   | "users"
-  | "settings";
+  | "settings"
+  | "help"
+  | FinancePageId;
 
 const ADMIN_TABS: ActiveTab[] = [
   "dashboard",
-  "reminders",
-  "calendar",
+  "communication",
   "leads",
   "dataOps",
   "tasks",
-  "communication",
   "documents",
   "studentNotes",
   "checklist",
-  "finance",
+  ...FINANCE_PAGE_IDS,
   "activity",
   "backup",
   "users",
   "settings",
+  "help",
 ];
 
 const BRANCH_MANAGER_TABS: ActiveTab[] = [
   "dashboard",
-  "reminders",
-  "calendar",
+  "communication",
   "leads",
   "dataOps",
   "tasks",
-  "communication",
   "documents",
   "studentNotes",
   "checklist",
-  "finance",
+  ...FINANCE_PAGE_IDS,
   "activity",
   "users",
+  "help",
 ];
 
 const TEACHER_TABS: ActiveTab[] = [
   "dashboard",
-  "reminders",
-  "calendar",
+  "communication",
   "leads",
   "tasks",
-  "communication",
   "documents",
   "studentNotes",
   "checklist",
+  "help",
 ];
 
 const TAB_LABELS: Record<ActiveTab, string> = {
@@ -119,29 +143,35 @@ const TAB_LABELS: Record<ActiveTab, string> = {
   leads: "Adaylar",
   dataOps: "Veri",
   tasks: "Görevler",
-  communication: "İletişim",
+  communication: "İletişim merkezi",
   documents: "Evrak",
   studentNotes: "Notlar",
   checklist: "Checklist",
-  finance: "Finans",
   activity: "Aktivite",
   backup: "Yedekleme",
   users: "Kullanıcılar",
   settings: "Ayarlar",
+  help: "Yardım",
+  ...FINANCE_PAGE_LABELS,
 };
 
-type TabGroupId = "daily" | "candidates" | "operations" | "management";
+type TabGroupId = "daily" | "candidates" | "operations" | "finance" | "management" | "help";
 
 const TAB_GROUPS: Array<{ id: TabGroupId; label: string; tabs: ActiveTab[] }> = [
-  { id: "daily", label: "Günlük", tabs: ["dashboard", "reminders", "calendar"] },
+  { id: "daily", label: "Günlük", tabs: ["dashboard", "communication"] },
   { id: "candidates", label: "Aday", tabs: ["leads", "dataOps"] },
   {
     id: "operations",
     label: "Operasyon",
-    tabs: ["tasks", "communication", "documents", "studentNotes", "checklist", "finance"],
+    tabs: ["tasks", "documents", "studentNotes", "checklist"],
   },
+  { id: "finance", label: "Finans", tabs: [...FINANCE_PAGE_IDS] },
   { id: "management", label: "Yönetim", tabs: ["activity", "users", "backup", "settings"] },
+  { id: "help", label: "Yardım", tabs: ["help"] },
 ];
+
+const isFinancePage = (tab: ActiveTab): tab is FinancePageId =>
+  (FINANCE_PAGE_IDS as readonly string[]).includes(tab);
 
 const ONBOARDING_STORAGE_KEY = "kulucka.onboarding.dismissed";
 
@@ -163,6 +193,7 @@ type ActivityEntityFilter =
   | "lead"
   | "task"
   | "communication"
+  | "appointment"
   | "document"
   | "student_note"
   | "checklist"
@@ -183,6 +214,7 @@ interface DashboardDeadlineItem {
   title: string;
   dueDate: string;
   amount?: number;
+  currency?: FinanceCurrency;
 }
 
 type ReminderCenterBucket = "overdue" | "today" | "upcoming";
@@ -201,6 +233,7 @@ interface ReminderCenterItem {
   detail: string;
   dueDate: string;
   amount?: number;
+  currency?: FinanceCurrency;
 }
 
 const EMPTY_LEAD: CreateLeadInput = {
@@ -214,13 +247,18 @@ const EMPTY_LEAD: CreateLeadInput = {
   stage: "Kesfet",
   source: "Web Form",
   notes: "",
+  branchId: null,
+  assignedTeacherId: null,
+  assignedTeacherIds: [],
 };
 
 const EMPTY_TASK: CreateTaskInput = {
   title: "",
+  body: "",
   owner: "Yönetici",
   dueDate: "",
   leadId: null,
+  assignedTeacherIds: [],
 };
 
 interface ChecklistFormState extends Omit<CreateChecklistItemInput, "leadId"> {
@@ -242,19 +280,9 @@ const EMPTY_SCHOLARSHIP: ScholarshipFormState = {
   scholarshipType: "Basari Bursu",
   scholarshipPercent: 0,
   scholarshipAmount: 0,
+  currency: "TRY",
   status: "Degerlendirme",
   notes: "",
-};
-
-interface PaymentFormState extends Omit<CreatePaymentInstallmentInput, "leadId"> {
-  leadId: number | null;
-}
-
-const EMPTY_PAYMENT: PaymentFormState = {
-  leadId: null,
-  title: "",
-  amount: 0,
-  dueDate: "",
 };
 
 interface DocumentFormState extends Omit<CreateDocumentAttachmentInput, "leadId" | "checklistItemId"> {
@@ -340,6 +368,7 @@ const PROGRAM_LABELS: Record<string, string> = {
   "Yurt Disi Egitim Danismanligi": "Yurt Dışı Eğitim Danışmanlığı",
   "Pearson BTEC HND": "Pearson BTEC HND",
   "Summer Accelerator": "Summer Accelerator",
+  "Career Accelerator": "CA (Career Accelerator)",
 };
 
 const SOURCE_LABELS: Record<string, string> = {
@@ -349,6 +378,7 @@ const SOURCE_LABELS: Record<string, string> = {
   Telefon: "Telefon",
   "Yuz yuze gorusme": "Yüz yüze görüşme",
   "Envanter Formu": "Envanter Formu",
+  "Toplu Aktarim": "Toplu Aktarım",
 };
 
 const BACKUP_KIND_LABELS: Record<ManagedBackupFile["kind"], string> = {
@@ -360,6 +390,7 @@ const ACTIVITY_ENTITY_LABELS: Record<string, string> = {
   lead: "Aday",
   task: "Görev",
   communication: "İletişim",
+  appointment: "Randevu",
   document: "Evrak",
   student_note: "Öğrenci Notu",
   checklist: "Checklist",
@@ -377,6 +408,7 @@ const ACTIVITY_ENTITY_FILTER_OPTIONS: Array<{
   { value: "lead", label: ACTIVITY_ENTITY_LABELS.lead },
   { value: "task", label: ACTIVITY_ENTITY_LABELS.task },
   { value: "communication", label: ACTIVITY_ENTITY_LABELS.communication },
+  { value: "appointment", label: ACTIVITY_ENTITY_LABELS.appointment },
   { value: "document", label: ACTIVITY_ENTITY_LABELS.document },
   { value: "student_note", label: ACTIVITY_ENTITY_LABELS.student_note },
   { value: "checklist", label: ACTIVITY_ENTITY_LABELS.checklist },
@@ -389,10 +421,14 @@ const ACTIVITY_ENTITY_FILTER_OPTIONS: Array<{
 
 const COMMUNICATION_CHANNEL_LABELS: Record<string, string> = {
   Telefon: "Telefon",
+  "Gelen Arama": "Gelen arama",
+  "Giden Arama": "Giden arama",
   WhatsApp: "WhatsApp",
   "E-posta": "E-posta",
-  Toplanti: "Toplantı",
   SMS: "SMS",
+  "Yuz Yuze Gorusme": "Yüz yüze görüşme",
+  "Online Gorusme": "Online görüşme",
+  Toplanti: "Toplantı",
   Diger: "Diğer",
 };
 
@@ -439,7 +475,7 @@ const formatDate = (value: string) => {
   });
 };
 
-const formatCurrency = (value: number) => `${value.toLocaleString("tr-TR")} TL`;
+const formatCurrency = (value: number) => formatMoney(value, "TRY");
 const formatPercent = (value: number) =>
   `%${value.toLocaleString("tr-TR", {
     minimumFractionDigits: 1,
@@ -461,6 +497,8 @@ type BranchReportCard = {
   overdueAmount: number;
   thisMonthPlacements: number;
   thisMonthCollections: number;
+  communicationCount: number;
+  appointmentCount: number;
   stageCounts: Record<Stage, number>;
 };
 
@@ -482,6 +520,8 @@ const buildBranchReportCard = (input: {
   }>;
   pendingTasks: number;
   teacherCount: number;
+  communicationCount?: number;
+  appointmentCount?: number;
   referenceDate: Date;
 }): BranchReportCard => {
   const activeLeads = input.leads.filter((lead) => !lead.isDeleted);
@@ -553,6 +593,8 @@ const buildBranchReportCard = (input: {
     overdueAmount,
     thisMonthPlacements,
     thisMonthCollections,
+    communicationCount: input.communicationCount || 0,
+    appointmentCount: input.appointmentCount || 0,
     stageCounts,
   };
 };
@@ -635,22 +677,6 @@ const getMonthKey = (value: string) => {
   return `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, "0")}`;
 };
 
-const formatMonthKey = (key: string) => {
-  if (key === "Tarihsiz") {
-    return key;
-  }
-
-  const [year, month] = key.split("-").map(Number);
-  if (!year || !month) {
-    return key;
-  }
-
-  return new Date(year, month - 1, 1).toLocaleDateString("tr-TR", {
-    year: "numeric",
-    month: "long",
-  });
-};
-
 const formatMonthKeyShort = (key: string) => {
   if (key === "Tarihsiz") {
     return key;
@@ -680,48 +706,23 @@ const isPaymentOverdue = (payment: PaymentInstallment, referenceDate: Date) => {
   return dayDifference < 0;
 };
 
-const isPaymentUpcoming = (
-  payment: PaymentInstallment,
-  referenceDate: Date,
-  dueInDays: number,
-) => {
-  if (payment.isPaid) {
-    return false;
-  }
-
-  const dayDifference = getDayDifferenceFromReference(payment.dueDate, referenceDate);
-  if (dayDifference === null) {
-    return false;
-  }
-
-  return dayDifference >= 0 && dayDifference <= dueInDays;
-};
-
-const escapeCsvValue = (value: string | number) => {
-  const normalized = String(value ?? "");
-  if (/[",\n]/.test(normalized)) {
-    return `"${normalized.replace(/"/g, '""')}"`;
-  }
-  return normalized;
-};
-
-const downloadCsv = (fileName: string, rows: Array<Array<string | number>>) => {
-  const csvBody = rows.map((row) => row.map(escapeCsvValue).join(",")).join("\n");
-  const blob = new Blob([`\uFEFF${csvBody}`], { type: "text/csv;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = fileName;
-  link.click();
-  URL.revokeObjectURL(url);
-};
-
 function App() {
   const [session, setSession] = useState<AuthSession | null>(null);
+  const exchange = useExchangeRates(Boolean(session));
   const [bootstrap, setBootstrap] = useState<BootstrapPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [working, setWorking] = useState(false);
-  const [loginUsername, setLoginUsername] = useState("admin");
+  const liveSyncKey = useLiveCrmSync(
+    Boolean(session),
+    (data) => {
+      setBootstrap(data);
+      if (data.session) {
+        setSession(data.session);
+      }
+    },
+    working,
+  );
+  const [loginUsername, setLoginUsername] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
   const [activeTab, setActiveTab] = useState<ActiveTab>("dashboard");
   const [navGroupId, setNavGroupId] = useState<TabGroupId>("daily");
@@ -739,13 +740,12 @@ function App() {
   });
   const [selectedCalendarDay, setSelectedCalendarDay] = useState(() => todayDateKey());
   const [leadForm, setLeadForm] = useState<CreateLeadInput>(EMPTY_LEAD);
-  const [leadSearchQuery, setLeadSearchQuery] = useState("");
+  const [leadLookups, setLeadLookups] = useState(createLeadLookupMap);
   const [leadStageFilter, setLeadStageFilter] = useState<string>("all");
   const [leadSourceFilter, setLeadSourceFilter] = useState<string>("all");
   const [showLeadCreateForm, setShowLeadCreateForm] = useState(false);
   const [editingLeadId, setEditingLeadId] = useState<number | null>(null);
   const [showTaskCreateForm, setShowTaskCreateForm] = useState(false);
-  const [showCommunicationCreateForm, setShowCommunicationCreateForm] = useState(false);
   const [showDocumentCreateForm, setShowDocumentCreateForm] = useState(false);
   const [showChecklistCreateForm, setShowChecklistCreateForm] = useState(false);
   const [taskForm, setTaskForm] = useState<CreateTaskInput>(EMPTY_TASK);
@@ -761,18 +761,15 @@ function App() {
   const [studentNoteUploadTargetId, setStudentNoteUploadTargetId] = useState<number | null>(null);
   const [studentNoteOpenAttachmentId, setStudentNoteOpenAttachmentId] = useState<number | null>(null);
   const [studentNoteDeleteAttachmentId, setStudentNoteDeleteAttachmentId] = useState<number | null>(null);
-  const [communicationForm, setCommunicationForm] = useState<CommunicationFormState>(
+  const [, setCommunicationForm] = useState<CommunicationFormState>(
     EMPTY_COMMUNICATION,
   );
   const [communicationFilter, setCommunicationFilter] = useState<CommunicationFilter>("all");
+  const [commsIntent, setCommsIntent] = useState<CommsIntent | null>(null);
   const [communicationLeadFilter, setCommunicationLeadFilter] = useState<string>("all");
-  const [financeReportLeadId, setFinanceReportLeadId] = useState<number | null>(null);
-  const [financeReportMode, setFinanceReportMode] = useState<FinanceReportMode>("parent");
   const [checklistForm, setChecklistForm] = useState<ChecklistFormState>(EMPTY_CHECKLIST);
   const [checklistLeadFilter, setChecklistLeadFilter] = useState<string>("all");
   const [scholarshipForm, setScholarshipForm] = useState<ScholarshipFormState>(EMPTY_SCHOLARSHIP);
-  const [paymentForm, setPaymentForm] = useState<PaymentFormState>(EMPTY_PAYMENT);
-  const [paymentFilter, setPaymentFilter] = useState<PaymentFilter>("all");
   const [reminderFilter, setReminderFilter] = useState<ReminderCenterFilter>("all");
   const [activityEntityFilter, setActivityEntityFilter] = useState<ActivityEntityFilter>("all");
   const [activityLeadFilter, setActivityLeadFilter] = useState<string>("all");
@@ -794,6 +791,9 @@ function App() {
     role: "teacher",
     branchId: null,
   });
+  const [editingUserId, setEditingUserId] = useState<string | null>(null);
+  const [calendarEntryForm, setCalendarEntryForm] = useState({ title: "", body: "", leadId: null as number | null });
+  const [showCalendarAddForm, setShowCalendarAddForm] = useState(false);
   const [newBranchForm, setNewBranchForm] = useState<CreateBranchInput>({
     name: "",
     city: "",
@@ -834,6 +834,11 @@ function App() {
     const timer = window.setTimeout(() => setMessage(""), 3500);
     return () => window.clearTimeout(timer);
   }, [message]);
+
+  useEffect(() => {
+    setShowCalendarAddForm(false);
+    setCalendarEntryForm({ title: "", body: "", leadId: null });
+  }, [selectedCalendarDay]);
 
   useEffect(() => {
     if (!highlightLeadId) {
@@ -936,19 +941,6 @@ function App() {
             ? previous.status
             : (bootstrap.metadata.scholarshipStatuses[0] ?? "Degerlendirme"),
       };
-    });
-
-    setPaymentForm((previous) => {
-      const leadExists = bootstrap.leads.some((lead) => lead.id === previous.leadId);
-      return {
-        ...previous,
-        leadId: leadExists ? previous.leadId : (bootstrap.leads[0]?.id ?? null),
-      };
-    });
-
-    setFinanceReportLeadId((previous) => {
-      const leadExists = bootstrap.leads.some((lead) => lead.id === previous);
-      return leadExists ? previous : (bootstrap.leads[0]?.id ?? null);
     });
 
     setBackupRetentionDraft(bootstrap.metadata.backupSettings.autoBackupRetention);
@@ -1196,6 +1188,7 @@ function App() {
         scholarshipType: existingScholarship.scholarshipType,
         scholarshipPercent: existingScholarship.scholarshipPercent,
         scholarshipAmount: existingScholarship.scholarshipAmount,
+        currency: existingScholarship.currency || "TRY",
         status: existingScholarship.status,
         notes: existingScholarship.notes,
       }));
@@ -1207,6 +1200,7 @@ function App() {
       scholarshipType: bootstrap.metadata.scholarshipTypes[0] ?? "Basari Bursu",
       scholarshipPercent: 0,
       scholarshipAmount: 0,
+      currency: "TRY",
       status: bootstrap.metadata.scholarshipStatuses[0] ?? "Degerlendirme",
       notes: "",
     }));
@@ -1219,8 +1213,29 @@ function App() {
     return [...bootstrap.leads].sort((a, b) => b.id - a.id);
   }, [bootstrap]);
 
+  const setLeadLookup = (key: LeadLookupKey, next: LeadLookupState) => {
+    setLeadLookups((previous) => ({
+      ...previous,
+      [key]: next,
+    }));
+  };
+
+  const allAssignableTeachers = useMemo(() => {
+    if (!bootstrap) {
+      return [];
+    }
+    return bootstrap.users
+      .filter((user) => user.role === "teacher" && user.isActive)
+      .sort((a, b) => a.displayName.localeCompare(b.displayName, "tr"));
+  }, [bootstrap]);
+
+  const leadsById = useMemo(
+    () => new Map(sortedLeads.map((lead) => [lead.id, lead] as const)),
+    [sortedLeads],
+  );
+
   const filteredLeads = useMemo(() => {
-    const query = normalizeForMatch(leadSearchQuery.trim());
+    const lookup = leadLookups.leads;
     return sortedLeads.filter((lead) => {
       if (leadStageFilter !== "all" && lead.stage !== leadStageFilter) {
         return false;
@@ -1228,15 +1243,38 @@ function App() {
       if (leadSourceFilter !== "all" && lead.source !== leadSourceFilter) {
         return false;
       }
-      if (!query) {
-        return true;
-      }
-      const haystack = normalizeForMatch(
-        [lead.fullName, lead.phone, lead.email, lead.parentName, lead.targetCountry, lead.notes].join(" "),
-      );
-      return haystack.includes(query);
+      return recordMatchesLeadLookup(lead.id, leadsById, lookup);
     });
-  }, [sortedLeads, leadSearchQuery, leadStageFilter, leadSourceFilter]);
+  }, [leadLookups.leads, leadsById, sortedLeads, leadStageFilter, leadSourceFilter]);
+
+  const leadBranchOptions = useMemo(
+    () => (bootstrap?.branches || []).filter((branch) => branch.isActive),
+    [bootstrap?.branches],
+  );
+
+  const assignableTeachersForLeadForm = useMemo(() => {
+    if (!bootstrap) {
+      return [];
+    }
+    const branchId =
+      session?.role === "admin"
+        ? leadForm.branchId || session.branchId
+        : session?.branchId || leadForm.branchId;
+    if (!branchId) {
+      return [];
+    }
+    return bootstrap.users
+      .filter(
+        (user) =>
+          user.role === "teacher" && user.isActive && user.branchId === branchId,
+      )
+      .sort((a, b) => a.displayName.localeCompare(b.displayName, "tr"));
+  }, [bootstrap, leadForm.branchId, session]);
+
+  const branchNameById = useMemo(
+    () => new Map((bootstrap?.branches || []).map((branch) => [branch.id, branch.name])),
+    [bootstrap?.branches],
+  );
 
   const activeLead = useMemo(() => {
     if (!activeLeadId) {
@@ -1276,20 +1314,24 @@ function App() {
   }, [bootstrap]);
 
   const filteredTasks = useMemo(() => {
-    if (taskLeadFilter === "all") {
-      return tasks;
-    }
-
-    return tasks.filter((task) => String(task.leadId ?? "") === taskLeadFilter);
-  }, [taskLeadFilter, tasks]);
+    return tasks.filter((task) => {
+      if (taskLeadFilter !== "all") {
+        if (String(task.leadId ?? "") !== taskLeadFilter) {
+          return false;
+        }
+      }
+      return recordMatchesLeadLookup(task.leadId, leadsById, leadLookups.tasks);
+    });
+  }, [taskLeadFilter, tasks, leadsById, leadLookups.tasks]);
 
   const filteredChecklistItems = useMemo(() => {
-    if (checklistLeadFilter === "all") {
-      return checklistItems;
-    }
-
-    return checklistItems.filter((item) => String(item.leadId) === checklistLeadFilter);
-  }, [checklistItems, checklistLeadFilter]);
+    return checklistItems.filter((item) => {
+      if (checklistLeadFilter !== "all" && String(item.leadId) !== checklistLeadFilter) {
+        return false;
+      }
+      return recordMatchesLeadLookup(item.leadId, leadsById, leadLookups.checklist);
+    });
+  }, [checklistItems, checklistLeadFilter, leadsById, leadLookups.checklist]);
 
   const scholarships = useMemo(() => {
     if (!bootstrap) {
@@ -1337,12 +1379,13 @@ function App() {
   }, [studentNoteAttachments]);
 
   const filteredStudentNotes = useMemo(() => {
-    if (studentNoteLeadFilter === "all") {
-      return studentNotes;
-    }
-
-    return studentNotes.filter((note) => String(note.leadId) === studentNoteLeadFilter);
-  }, [studentNotes, studentNoteLeadFilter]);
+    return studentNotes.filter((note) => {
+      if (studentNoteLeadFilter !== "all" && String(note.leadId) !== studentNoteLeadFilter) {
+        return false;
+      }
+      return recordMatchesLeadLookup(note.leadId, leadsById, leadLookups.notes);
+    });
+  }, [studentNotes, studentNoteLeadFilter, leadsById, leadLookups.notes]);
 
   const studentNoteDraftMetrics = useMemo(() => {
     const content = studentNoteForm.content ?? "";
@@ -1361,12 +1404,13 @@ function App() {
   }, [checklistItems, documentForm.leadId]);
 
   const filteredDocuments = useMemo(() => {
-    if (documentLeadFilter === "all") {
-      return documents;
-    }
-
-    return documents.filter((document) => String(document.leadId) === documentLeadFilter);
-  }, [documents, documentLeadFilter]);
+    return documents.filter((document) => {
+      if (documentLeadFilter !== "all" && String(document.leadId) !== documentLeadFilter) {
+        return false;
+      }
+      return recordMatchesLeadLookup(document.leadId, leadsById, leadLookups.documents);
+    });
+  }, [documents, documentLeadFilter, leadsById, leadLookups.documents]);
 
   const documentCountByChecklistItemId = useMemo(() => {
     const countMap = new Map<number, number>();
@@ -1472,6 +1516,23 @@ function App() {
     return bootstrap.communications;
   }, [bootstrap]);
 
+  const appointments = useMemo(() => bootstrap?.appointments || [], [bootstrap]);
+
+  const calendarEntries = useMemo(() => bootstrap?.calendarEntries || [], [bootstrap]);
+
+  const commsOwnerUsers = useMemo(() => {
+    if (!bootstrap) {
+      return [];
+    }
+    return bootstrap.users
+      .filter(
+        (user) =>
+          user.isActive &&
+          (user.role === "teacher" || user.role === "branch_manager" || user.id === session?.userId),
+      )
+      .sort((a, b) => a.displayName.localeCompare(b.displayName, "tr"));
+  }, [bootstrap, session?.userId]);
+
   const activeLeadTimeline = useMemo(() => {
     if (!activeLead) {
       return [];
@@ -1480,6 +1541,7 @@ function App() {
     type TimelineKind =
       | "lead"
       | "communication"
+      | "appointment"
       | "task"
       | "payment"
       | "note"
@@ -1524,9 +1586,36 @@ function App() {
         at: record.happenedAt || record.createdAt,
         title: record.summary || "İletişim kaydı",
         detail: `${getLabel(record.channel, COMMUNICATION_CHANNEL_LABELS)} · ${record.direction}${
-          record.nextFollowUpDate ? ` · Takip: ${formatDate(record.nextFollowUpDate)}` : ""
+          record.outcome ? ` · ${record.outcome}` : ""
+        }${record.nextAction ? ` · Sonraki: ${record.nextAction}` : ""}${
+          record.nextFollowUpAt || record.nextFollowUpDate
+            ? ` · Takip: ${formatDate(record.nextFollowUpAt || record.nextFollowUpDate)}`
+            : ""
         }`,
         tone: "default",
+        tab: "communication",
+      });
+    }
+
+    for (const appointment of appointments) {
+      if (appointment.leadId !== leadId) {
+        continue;
+      }
+      items.push({
+        id: `appointment-${appointment.id}`,
+        kind: "appointment",
+        kindLabel: "Randevu",
+        at: appointment.startsAt || appointment.createdAt,
+        title: appointment.kind || "Randevu",
+        detail: `${appointment.ownerName || "Sorumlu yok"} · ${appointment.status}${
+          appointment.outcome ? ` · ${appointment.outcome}` : ""
+        }`,
+        tone:
+          appointment.status === "tamamlandi"
+            ? "success"
+            : appointment.status === "iptal" || appointment.status === "gelmedi"
+              ? "danger"
+              : "warning",
         tab: "communication",
       });
     }
@@ -1610,11 +1699,11 @@ function App() {
           kindLabel: "Ödeme",
           at: payment.paidAt || payment.createdAt,
           title: payment.title,
-          detail: `${formatCurrency(payment.amount)} · Vade: ${formatDate(payment.dueDate)}${
+          detail: `${formatMoney(payment.amount, payment.currency)} · Vade: ${formatDate(payment.dueDate)}${
             payment.isPaid ? ` · Ödendi (${formatDate(payment.paidAt)})` : " · Bekliyor"
           }`,
           tone: payment.isPaid ? "success" : "danger",
-          tab: "finance",
+          tab: "financeCustomers",
         });
       }
 
@@ -1628,9 +1717,9 @@ function App() {
           kindLabel: "Burs",
           at: record.updatedAt || record.createdAt,
           title: getLabel(record.scholarshipType, SCHOLARSHIP_TYPE_LABELS),
-          detail: `${formatPercent(record.scholarshipPercent)} · ${formatCurrency(record.scholarshipAmount)} · ${record.status}`,
+          detail: `${formatPercent(record.scholarshipPercent)} · ${formatMoney(record.scholarshipAmount, record.currency || "TRY")} · ${record.status}`,
           tone: record.status === "Onaylandi" ? "success" : "default",
-          tab: "finance",
+          tab: "financeSettings",
         });
       }
     }
@@ -1649,6 +1738,7 @@ function App() {
     activeLead,
     session?.role,
     communications,
+    appointments,
     tasks,
     checklistItems,
     studentNotes,
@@ -1681,13 +1771,20 @@ function App() {
         return false;
       }
 
-      if (activityLeadFilter === "all") {
-        return true;
+      if (activityLeadFilter !== "all" && String(log.leadId ?? "") !== activityLeadFilter) {
+        return false;
       }
 
-      return String(log.leadId ?? "") === activityLeadFilter;
+      return recordMatchesLeadLookup(log.leadId, leadsById, leadLookups.activity);
     });
-  }, [activityLogs, activityBranchFilter, activityEntityFilter, activityLeadFilter]);
+  }, [
+    activityLogs,
+    activityBranchFilter,
+    activityEntityFilter,
+    activityLeadFilter,
+    leadsById,
+    leadLookups.activity,
+  ]);
 
   const todayStart = useMemo(() => {
     const now = new Date();
@@ -1701,8 +1798,11 @@ function App() {
   }, [payments, todayStart]);
 
   const overduePaymentAlertsTotal = useMemo(() => {
-    return overduePaymentAlerts.reduce((total, payment) => total + payment.amount, 0);
-  }, [overduePaymentAlerts]);
+    return overduePaymentAlerts.reduce(
+      (total, payment) => total + toTry(payment.amount, payment.currency, exchange.rates),
+      0,
+    );
+  }, [overduePaymentAlerts, exchange.rates]);
 
   const todayDeadlineAlerts = useMemo(() => {
     const items: DashboardDeadlineItem[] = [];
@@ -1749,6 +1849,7 @@ function App() {
           title: payment.title,
           dueDate: payment.dueDate,
           amount: payment.amount,
+          currency: payment.currency,
         });
       }
     }
@@ -1801,6 +1902,7 @@ function App() {
           title: payment.title,
           dueDate: payment.dueDate,
           amount: payment.amount,
+          currency: payment.currency,
         });
       }
     }
@@ -1820,9 +1922,11 @@ function App() {
       checklistItems,
       payments,
       communications,
+      calendarEntries,
+      appointments,
       includePayments: session?.role !== "teacher",
     });
-  }, [tasks, checklistItems, payments, communications, session?.role]);
+  }, [tasks, checklistItems, payments, communications, calendarEntries, appointments, session?.role]);
 
   const calendarEventsByDate = useMemo(() => groupEventsByDate(calendarEvents), [calendarEvents]);
 
@@ -1961,15 +2065,6 @@ function App() {
     );
   }, [bootstrap, onboardingDismissed, session]);
 
-  const upcomingCommunicationFollowUps = useMemo(() => {
-    return communications
-      .filter((record) => {
-        const dayDifference = getDayDifferenceFromReference(record.nextFollowUpDate, todayStart);
-        return dayDifference !== null && dayDifference >= 1 && dayDifference <= UPCOMING_DUE_DAYS;
-      })
-      .sort((a, b) => a.nextFollowUpDate.localeCompare(b.nextFollowUpDate));
-  }, [communications, todayStart]);
-
   const reminderCenterItems = useMemo(() => {
     if (!session) {
       return [] as ReminderCenterItem[];
@@ -2077,9 +2172,10 @@ function App() {
           leadId: payment.leadId,
           leadName: payment.leadName || "Bilinmiyor",
           title: payment.title,
-          detail: `${formatCurrency(payment.amount)} · Vade: ${formatDate(payment.dueDate)}`,
+          detail: `${formatMoney(payment.amount, payment.currency)} · Vade: ${formatDate(payment.dueDate)}`,
           dueDate: payment.dueDate,
           amount: payment.amount,
+          currency: payment.currency,
         });
       }
     }
@@ -2166,123 +2262,24 @@ function App() {
     reminderCenterSummary.total,
   ]);
 
-  const filteredCommunications = useMemo(() => {
-    const base = communications.filter((record) => {
-      if (communicationFilter === "today") {
-        return getDayDifferenceFromReference(record.nextFollowUpDate, todayStart) === 0;
-      }
-      if (communicationFilter === "upcoming") {
-        const dayDifference = getDayDifferenceFromReference(record.nextFollowUpDate, todayStart);
-        return dayDifference !== null && dayDifference >= 1 && dayDifference <= UPCOMING_DUE_DAYS;
-      }
-      if (communicationFilter === "withFollowUp") {
-        return record.nextFollowUpDate !== "";
-      }
-      if (communicationFilter === "noFollowUp") {
-        return record.nextFollowUpDate === "";
-      }
-      return true;
-    });
-
-    const leadFiltered =
-      communicationLeadFilter === "all"
-        ? base
-        : base.filter((record) => String(record.leadId) === communicationLeadFilter);
-
-    return [...leadFiltered].sort((a, b) => {
-      const dateA = new Date(a.happenedAt).valueOf();
-      const dateB = new Date(b.happenedAt).valueOf();
-      if (!Number.isNaN(dateA) && !Number.isNaN(dateB)) {
-        return dateB - dateA;
-      }
-      return b.id - a.id;
-    });
-  }, [communications, communicationFilter, communicationLeadFilter, todayStart]);
-
-  const financeReport = useMemo(() => {
-    const summary = {
-      totalPlanned: 0,
-      totalCollected: 0,
-      totalPending: 0,
-      overdueAmount: 0,
-      upcomingAmount: 0,
-      upcomingCount: 0,
-    };
-
-    const monthlyMap = new Map<
-      string,
-      { key: string; planned: number; collected: number; pending: number; overdue: number }
-    >();
-
-    for (const payment of payments) {
-      summary.totalPlanned += payment.amount;
-      if (payment.isPaid) {
-        summary.totalCollected += payment.amount;
-      } else {
-        summary.totalPending += payment.amount;
-      }
-
-      const isOverdue = isPaymentOverdue(payment, todayStart);
-      if (isOverdue) {
-        summary.overdueAmount += payment.amount;
-      }
-      if (isPaymentUpcoming(payment, todayStart, UPCOMING_DUE_DAYS)) {
-        summary.upcomingAmount += payment.amount;
-        summary.upcomingCount += 1;
-      }
-
-      const monthKey = getMonthKey(payment.dueDate);
-      const row = monthlyMap.get(monthKey) ?? {
-        key: monthKey,
-        planned: 0,
-        collected: 0,
-        pending: 0,
-        overdue: 0,
-      };
-
-      row.planned += payment.amount;
-      if (payment.isPaid) {
-        row.collected += payment.amount;
-      } else {
-        row.pending += payment.amount;
-        if (isOverdue) {
-          row.overdue += payment.amount;
-        }
-      }
-
-      monthlyMap.set(monthKey, row);
-    }
-
-    const monthlyRows = [...monthlyMap.values()].sort((a, b) => {
-      if (a.key === "Tarihsiz") {
-        return 1;
-      }
-      if (b.key === "Tarihsiz") {
-        return -1;
-      }
-      return b.key.localeCompare(a.key);
-    });
-
-    return {
-      summary,
-      monthlyRows,
-    };
-  }, [payments, todayStart]);
-
   const monthlyTrendSummary = useMemo(() => {
-    const points = bootstrap?.stats.monthlyTrends ?? [];
+    const points = (bootstrap?.stats.monthlyTrends ?? []).map((point) => {
+      const collectionAmount = payments
+        .filter((payment) => {
+          if (!payment.isPaid) {
+            return false;
+          }
+          return getMonthKey(payment.paidAt || payment.dueDate) === point.monthKey;
+        })
+        .reduce((sum, payment) => sum + toTry(payment.amount, payment.currency, exchange.rates), 0);
+      return { ...point, collectionAmount };
+    });
     return {
       points,
-      maxPlacements: Math.max(
-        1,
-        ...points.map((point) => Number(point.placementCount ?? 0)),
-      ),
-      maxCollections: Math.max(
-        1,
-        ...points.map((point) => Number(point.collectionAmount ?? 0)),
-      ),
+      maxPlacements: Math.max(1, ...points.map((point) => Number(point.placementCount ?? 0))),
+      maxCollections: Math.max(1, ...points.map((point) => Number(point.collectionAmount ?? 0))),
     };
-  }, [bootstrap]);
+  }, [bootstrap, payments, exchange.rates]);
 
   const branchReportCards = useMemo(() => {
     if (!session || !bootstrap) {
@@ -2305,6 +2302,10 @@ function App() {
         }
         return leadBranchById.get(task.leadId) === branchId;
       }).length;
+    const countCommsForBranch = (branchId: string) =>
+      communications.filter((row) => leadBranchById.get(row.leadId) === branchId).length;
+    const countAppointmentsForBranch = (branchId: string) =>
+      appointments.filter((row) => leadBranchById.get(row.leadId) === branchId).length;
 
     if (session.role === "branch_manager") {
       const branchId = session.branchId || bootstrap.branches[0]?.id || "branch";
@@ -2316,11 +2317,16 @@ function App() {
           branchName: session.branchName || branch?.name || "Şubem",
           branchCity: branch?.city || "",
           leads: bootstrap.leads,
-          payments,
+          payments: payments.map((payment) => ({
+            ...payment,
+            amount: toTry(payment.amount, payment.currency, exchange.rates),
+          })),
           pendingTasks: bootstrap.stats.pendingTasks,
           teacherCount: bootstrap.users.filter(
             (user) => user.role === "teacher" && user.isActive && user.branchId === branchId,
           ).length,
+          communicationCount: countCommsForBranch(branchId),
+          appointmentCount: countAppointmentsForBranch(branchId),
           referenceDate: todayStart,
         }),
       ];
@@ -2334,37 +2340,23 @@ function App() {
           branchName: branch.name,
           branchCity: branch.city,
           leads: bootstrap.leads.filter((lead) => lead.branchId === branch.id),
-          payments: payments.filter((payment) => payment.branchId === branch.id),
+          payments: payments
+            .filter((payment) => payment.branchId === branch.id)
+            .map((payment) => ({
+              ...payment,
+              amount: toTry(payment.amount, payment.currency, exchange.rates),
+            })),
           pendingTasks: countPendingTasksForBranch(branch.id),
           teacherCount: bootstrap.users.filter(
             (user) => user.role === "teacher" && user.isActive && user.branchId === branch.id,
           ).length,
+          communicationCount: countCommsForBranch(branch.id),
+          appointmentCount: countAppointmentsForBranch(branch.id),
           referenceDate: todayStart,
         }),
       )
       .sort((a, b) => b.totalLeads - a.totalLeads || a.branchName.localeCompare(b.branchName, "tr"));
-  }, [session, bootstrap, payments, tasks, todayStart]);
-
-  const filteredPayments = useMemo(() => {
-    return payments.filter((payment) => {
-      if (paymentFilter === "all") {
-        return true;
-      }
-      if (paymentFilter === "paid") {
-        return payment.isPaid;
-      }
-      if (paymentFilter === "pending") {
-        return !payment.isPaid;
-      }
-      if (paymentFilter === "overdue") {
-        return isPaymentOverdue(payment, todayStart);
-      }
-      if (paymentFilter === "upcoming") {
-        return isPaymentUpcoming(payment, todayStart, UPCOMING_DUE_DAYS);
-      }
-      return true;
-    });
-  }, [paymentFilter, payments, todayStart]);
+  }, [session, bootstrap, payments, tasks, communications, appointments, todayStart, exchange.rates]);
 
   const watermarkStyle = useMemo(
     () =>
@@ -2445,6 +2437,13 @@ function App() {
   const isTeacher = session?.role === "teacher";
   const canManageOps = Boolean(isAdmin || isBranchManager);
   const visibleTabs = isAdmin ? ADMIN_TABS : isBranchManager ? BRANCH_MANAGER_TABS : TEACHER_TABS;
+
+  useEffect(() => {
+    if (activeTab === "reminders" || activeTab === "calendar") {
+      setActiveTab("communication");
+      setNavGroupId("daily");
+    }
+  }, [activeTab]);
 
   const dashboardFocus = useMemo(() => {
     if (!session) {
@@ -2615,19 +2614,20 @@ function App() {
     }
 
     if (bucket === "today" || bucket === "overdue") {
-      setReminderFilter(bucket);
-      setActiveTab("reminders");
+      setCommsIntent(null);
+      setNavGroupId("daily");
+      setActiveTab("communication");
       return;
     }
 
     if (dashboardFocus.week.communication > 0) {
+      setNavGroupId("daily");
       setActiveTab("communication");
       setCommunicationFilter("upcoming");
       return;
     }
     if (dashboardFocus.week.payments > 0 && canManageOps) {
-      setActiveTab("finance");
-      setPaymentFilter("upcoming");
+      setActiveTab("financeInstallments");
       return;
     }
     if (dashboardFocus.week.checklist > 0) {
@@ -2639,13 +2639,23 @@ function App() {
       return;
     }
     setReminderFilter("upcoming");
-    setActiveTab("reminders");
+    setNavGroupId("daily");
+    setActiveTab("communication");
+  };
+
+  const openCommsCenter = (intent?: CommsIntent | null) => {
+    if (intent) {
+      setCommsIntent(intent);
+    }
+    setNavGroupId("daily");
+    setActiveTab("communication");
   };
 
   const openDashboardStat = (target: ActiveTab, options?: { paymentFilter?: PaymentFilter; communicationFilter?: CommunicationFilter }) => {
-    setActiveTab(target);
-    if (options?.paymentFilter) {
-      setPaymentFilter(options.paymentFilter);
+    if (target === "communication" || target === "reminders" || target === "calendar") {
+      openCommsCenter(null);
+    } else {
+      setActiveTab(target);
     }
     if (options?.communicationFilter) {
       setCommunicationFilter(options.communicationFilter);
@@ -2695,6 +2705,12 @@ function App() {
       programType: previous.programType || EMPTY_LEAD.programType,
       stage: previous.stage || EMPTY_LEAD.stage,
       source: previous.source || EMPTY_LEAD.source,
+      branchId:
+        session?.role === "admin"
+          ? previous.branchId || session.branchId || leadBranchOptions[0]?.id || null
+          : session?.branchId || null,
+      assignedTeacherId: session?.role === "teacher" ? session.userId : null,
+      assignedTeacherIds: session?.role === "teacher" && session.userId ? [session.userId] : [],
     }));
     setShowLeadCreateForm(true);
   };
@@ -2721,6 +2737,12 @@ function App() {
         openNewLeadShortcut();
         return;
       }
+      if (action === "open-help") {
+        closeCommandPalette();
+        setNavGroupId("help");
+        setActiveTab("help");
+        return;
+      }
       if (action.startsWith("nav-group-")) {
         const index = Number(action.replace("nav-group-", ""));
         const group = visibleTabGroups[index];
@@ -2731,6 +2753,13 @@ function App() {
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "F1") {
+        event.preventDefault();
+        event.stopPropagation();
+        runShortcutAction("open-help");
+        return;
+      }
+
       const target = event.target as HTMLElement | null;
       const tag = target?.tagName?.toLowerCase();
       const typingInField =
@@ -2808,8 +2837,6 @@ function App() {
     setStudentNoteForm((previous) => ({ ...previous, leadId }));
     setChecklistForm((previous) => ({ ...previous, leadId }));
     setScholarshipForm((previous) => ({ ...previous, leadId }));
-    setPaymentForm((previous) => ({ ...previous, leadId }));
-    setFinanceReportLeadId(leadId);
   };
 
   const clearLeadContext = () => {
@@ -2869,10 +2896,33 @@ function App() {
         "action-new-communication",
         "Yeni iletişim",
         () => {
-          setActiveTab("communication");
-          setShowCommunicationCreateForm(true);
+          openCommsCenter({ kind: "comm", leadId: activeLeadId });
         },
         "iletişim arama takip",
+      );
+      pushAction(
+        "action-new-appointment",
+        "Yeni randevu",
+        () => {
+          openCommsCenter({ kind: "appointment", leadId: activeLeadId });
+        },
+        "randevu görüşme takvim",
+      );
+      pushAction(
+        "action-calendar-today",
+        "Bugünün takvimi",
+        () => {
+          openCommsCenter({ kind: null });
+        },
+        "takvim bugün",
+      );
+      pushAction(
+        "action-reminders",
+        "Hatırlatmalar / takip kuyruğu",
+        () => {
+          openCommsCenter({ kind: "followup" });
+        },
+        "hatırlatma geciken ertele",
       );
     }
     if (allowed.has("documents")) {
@@ -2907,13 +2957,12 @@ function App() {
         "checklist evrak madde",
       );
     }
-    if (allowed.has("finance") && canManageOps) {
+    if (allowed.has("financeDashboard") && canManageOps) {
       pushAction(
         "action-finance",
         "Ödeme / finans",
         () => {
-          setActiveTab("finance");
-          setPaymentFilter("pending");
+          setActiveTab("financeDashboard");
         },
         "ödeme taksit burs finance",
       );
@@ -2921,44 +2970,10 @@ function App() {
         "action-overdue-payments",
         "Gecikmiş ödemeler",
         () => {
-          setActiveTab("finance");
-          setPaymentFilter("overdue");
+          setActiveTab("financeInstallments");
         },
         "geciken ödeme",
       );
-    }
-    if (allowed.has("calendar")) {
-      pushAction(
-        "action-calendar-today",
-        "Bugünün takvimi",
-        () => {
-          setActiveTab("calendar");
-          setSelectedCalendarDay(todayDateKey());
-        },
-        "takvim bugün",
-      );
-    }
-    if (allowed.has("reminders")) {
-      pushAction(
-        "action-reminders",
-        "Hatırlatma merkezi",
-        () => {
-          setReminderFilter("all");
-          setActiveTab("reminders");
-        },
-        "hatırlatma geciken ertele",
-      );
-      if (reminderCenterSummary.overdue > 0) {
-        pushAction(
-          "action-reminders-overdue",
-          "Geciken hatırlatmalar",
-          () => {
-            setReminderFilter("overdue");
-            setActiveTab("reminders");
-          },
-          "geciken overdue",
-        );
-      }
     }
     if (allowed.has("dashboard")) {
       pushAction(
@@ -3100,10 +3115,26 @@ function App() {
         ? { ...newUserForm, role: "teacher" as UserRole, branchId: session.branchId }
         : newUserForm;
 
-    await runWithRefresh(
-      () => crmApi.createUser(payload),
-      "Yeni kullanıcı oluşturuldu.",
-    );
+    if (editingUserId) {
+      await runWithRefresh(
+        () =>
+          crmApi.updateUser({
+            userId: editingUserId,
+            username: payload.username,
+            displayName: payload.displayName,
+            role: payload.role,
+            branchId: payload.branchId,
+            password: payload.password || undefined,
+          }),
+        "Kullanıcı güncellendi.",
+      );
+      setEditingUserId(null);
+    } else {
+      await runWithRefresh(
+        () => crmApi.createUser(payload),
+        "Yeni kullanıcı oluşturuldu.",
+      );
+    }
     setNewUserForm({
       username: "",
       password: "",
@@ -3130,14 +3161,22 @@ function App() {
     try {
       setWorking(true);
       setError("");
+      const username = loginUsername.trim().toLowerCase();
+      const password = loginPassword;
+      if (username.length < 3) {
+        throw new Error("İlk yönetici için en az 3 karakterlik kullanıcı adı girin.");
+      }
+      if (password.length < 8) {
+        throw new Error("İlk yönetici için en az 8 karakterlik şifre girin.");
+      }
       const response = await fetch(
-        `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/bootstrap-admin`,
+        `${supabaseUrl}/functions/v1/bootstrap-admin`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            username: "admin",
-            password: "kulucka2026",
+            username,
+            password,
             displayName: "Yönetici",
           }),
         },
@@ -3146,9 +3185,7 @@ function App() {
       if (!response.ok || payload.error) {
         throw new Error(payload.error || "İlk yönetici oluşturulamadı.");
       }
-      setLoginUsername("admin");
-      setLoginPassword("kulucka2026");
-      setMessage("İlk yönetici oluşturuldu. admin / kulucka2026 ile giriş yapın.");
+      setMessage("İlk yönetici oluşturuldu. Aynı bilgilerle giriş yapabilirsiniz.");
     } catch (bootstrapError) {
       setError(bootstrapError instanceof Error ? bootstrapError.message : "Kurulum başarısız.");
     } finally {
@@ -3174,6 +3211,31 @@ function App() {
         }),
       user.isActive ? "Kullanıcı pasifleştirildi." : "Kullanıcı tekrar aktifleştirildi.",
     );
+  };
+
+  const handleStartUserEdit = (user: CrmUser) => {
+    setEditingUserId(user.id);
+    setNewUserForm({
+      username: user.username,
+      password: "",
+      displayName: user.displayName,
+      role: user.role,
+      branchId: user.branchId,
+    });
+  };
+
+  const handleDeleteUser = async (user: CrmUser) => {
+    if (user.id === session?.userId) {
+      return;
+    }
+    const shouldDelete = window.confirm(`${user.displayName} hesabını silmek istiyor musunuz?`);
+    if (!shouldDelete) {
+      return;
+    }
+    await runWithRefresh(() => crmApi.deleteUser({ userId: user.id }), "Kullanıcı silindi.");
+    if (editingUserId === user.id) {
+      setEditingUserId(null);
+    }
   };
 
   const runWithRefresh = async (
@@ -3395,17 +3457,35 @@ function App() {
       return;
     }
 
+    const resolvedBranchId =
+      session?.role === "admin" ? leadForm.branchId : session?.branchId || leadForm.branchId;
+    if (canManageOps && !resolvedBranchId) {
+      setError("Şube seçimi zorunludur.");
+      return;
+    }
+
+    const assignedTeacherIds =
+      session?.role === "teacher" && !editingLeadId
+        ? Array.from(new Set([session.userId, ...(leadForm.assignedTeacherIds || [])].filter(Boolean)))
+        : leadForm.assignedTeacherIds || [];
+    const payload = {
+      ...leadForm,
+      branchId: resolvedBranchId || null,
+      assignedTeacherIds,
+      assignedTeacherId: assignedTeacherIds[0] || null,
+    };
+
     if (editingLeadId) {
       await runWithRefresh(
         () =>
           crmApi.updateLead({
             leadId: editingLeadId,
-            ...leadForm,
+            ...payload,
           }),
         "Aday bilgileri güncellendi.",
       );
     } else {
-      await runWithRefresh(() => crmApi.createLead(leadForm), "Yeni öğrenci adayı kaydedildi.");
+      await runWithRefresh(() => crmApi.createLead(payload), "Yeni öğrenci adayı kaydedildi.");
     }
 
     setLeadForm((previous) => ({
@@ -3413,6 +3493,12 @@ function App() {
       programType: previous.programType,
       stage: previous.stage,
       source: previous.source,
+      branchId:
+        session?.role === "admin"
+          ? previous.branchId || session.branchId || leadBranchOptions[0]?.id || null
+          : session?.branchId || null,
+      assignedTeacherId: session?.role === "teacher" ? session.userId : null,
+      assignedTeacherIds: session?.role === "teacher" && session.userId ? [session.userId] : [],
     }));
     setEditingLeadId(null);
     setShowLeadCreateForm(false);
@@ -3431,6 +3517,13 @@ function App() {
       stage: lead.stage,
       source: lead.source,
       notes: lead.notes,
+      branchId: lead.branchId ?? session?.branchId ?? null,
+      assignedTeacherId: lead.assignedTeacherId ?? null,
+      assignedTeacherIds: lead.assignedTeacherIds?.length
+        ? lead.assignedTeacherIds
+        : lead.assignedTeacherId
+          ? [lead.assignedTeacherId]
+          : [],
     });
     setEditingLeadId(lead.id);
     setShowLeadCreateForm(true);
@@ -3444,19 +3537,49 @@ function App() {
       programType: previous.programType,
       stage: previous.stage,
       source: previous.source,
+      branchId:
+        session?.role === "admin"
+          ? previous.branchId || session.branchId || leadBranchOptions[0]?.id || null
+          : session?.branchId || null,
+      assignedTeacherId: session?.role === "teacher" ? session.userId : null,
+      assignedTeacherIds: session?.role === "teacher" && session.userId ? [session.userId] : [],
     }));
   };
 
   const handleTaskSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    await runWithRefresh(() => crmApi.createTask(taskForm), "Görev eklendi.");
+    await runWithRefresh(
+      () => crmApi.createTask({
+        ...taskForm,
+        assignedTeacherIds: [...(taskForm.assignedTeacherIds || [])],
+      }),
+      "Görev eklendi.",
+    );
     setTaskForm((previous) => ({
       ...previous,
       title: "",
+      body: "",
       dueDate: "",
       leadId: null,
+      assignedTeacherIds: [],
     }));
     setShowTaskCreateForm(false);
+  };
+
+  const handleCalendarEntrySubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    await runWithRefresh(
+      () =>
+        crmApi.createCalendarEntry({
+          eventDate: selectedCalendarDay,
+          title: calendarEntryForm.title,
+          body: calendarEntryForm.body,
+          leadId: calendarEntryForm.leadId,
+        }),
+      "Takvime kayıt eklendi.",
+    );
+    setCalendarEntryForm({ title: "", body: "", leadId: null });
+    setShowCalendarAddForm(false);
   };
 
   const handleDocumentSubmit = async (event: FormEvent) => {
@@ -3586,38 +3709,6 @@ function App() {
       () => crmApi.deleteDocumentAttachment({ attachmentId }),
       "Evrak kaydı silindi.",
     );
-  };
-
-  const handleCommunicationSubmit = async (event: FormEvent) => {
-    event.preventDefault();
-
-    if (!communicationForm.leadId) {
-      setError("İletişim kaydı için önce bir öğrenci seçin.");
-      return;
-    }
-
-    await runWithRefresh(
-      () =>
-        crmApi.createCommunicationLog({
-          leadId: communicationForm.leadId as number,
-          channel: communicationForm.channel,
-          direction: communicationForm.direction,
-          summary: communicationForm.summary,
-          notes: communicationForm.notes,
-          happenedAt: communicationForm.happenedAt,
-          nextFollowUpDate: communicationForm.nextFollowUpDate,
-        }),
-      "İletişim kaydı eklendi.",
-    );
-
-    setCommunicationForm((previous) => ({
-      ...previous,
-      summary: "",
-      notes: "",
-      happenedAt: "",
-      nextFollowUpDate: "",
-    }));
-    setShowCommunicationCreateForm(false);
   };
 
   const handleLeadStageChange = async (leadId: number, stage: Stage) => {
@@ -3847,104 +3938,12 @@ function App() {
           scholarshipType: scholarshipForm.scholarshipType,
           scholarshipPercent: Number(scholarshipForm.scholarshipPercent ?? 0),
           scholarshipAmount: Number(scholarshipForm.scholarshipAmount ?? 0),
+          currency: scholarshipForm.currency || "TRY",
           status: scholarshipForm.status,
           notes: scholarshipForm.notes,
         }),
       "Burs kaydı güncellendi.",
     );
-  };
-
-  const handlePaymentSubmit = async (event: FormEvent) => {
-    event.preventDefault();
-
-    if (!paymentForm.leadId) {
-      setError("Ödeme planı için önce bir öğrenci seçin.");
-      return;
-    }
-
-    await runWithRefresh(
-      () =>
-        crmApi.createPaymentInstallment({
-          leadId: paymentForm.leadId as number,
-          title: paymentForm.title,
-          amount: Number(paymentForm.amount),
-          dueDate: paymentForm.dueDate,
-        }),
-      "Taksit kaydı eklendi.",
-    );
-
-    setPaymentForm((previous) => ({
-      ...previous,
-      title: "",
-      amount: 0,
-      dueDate: "",
-    }));
-  };
-
-  const handleClearCommunicationFollowUp = async (communicationId: number) => {
-    await runWithRefresh(
-      () => crmApi.clearCommunicationFollowUp({ communicationId }),
-      "Takip tarihi temizlendi.",
-    );
-  };
-
-  const handleDeleteCommunication = async (communicationId: number) => {
-    const shouldDelete = window.confirm("Bu iletişim kaydını silmek istediğinizden emin misiniz?");
-    if (!shouldDelete) {
-      return;
-    }
-
-    await runWithRefresh(
-      () => crmApi.deleteCommunicationLog({ communicationId }),
-      "İletişim kaydı silindi.",
-    );
-  };
-
-  const handleExportFilteredPayments = () => {
-    const rows: Array<Array<string | number>> = [
-      ["Aday", "Taksit", "Tutar", "Son Ödeme Tarihi", "Durum", "Ödeme Tarihi"],
-      ...filteredPayments.map((payment) => {
-        const overdue = isPaymentOverdue(payment, todayStart);
-        const upcoming = isPaymentUpcoming(payment, todayStart, UPCOMING_DUE_DAYS);
-
-        let status = "Bekliyor";
-        if (payment.isPaid) {
-          status = "Ödendi";
-        } else if (overdue) {
-          status = "Gecikmede";
-        } else if (upcoming) {
-          status = `${UPCOMING_DUE_DAYS} gün içinde vade`;
-        }
-
-        return [
-          payment.leadName || "-",
-          payment.title,
-          payment.amount,
-          payment.dueDate || "-",
-          status,
-          payment.paidAt || "-",
-        ];
-      }),
-    ];
-
-    downloadCsv(`odeme-listesi-${paymentFilter}-${new Date().toISOString().slice(0, 10)}.csv`, rows);
-    setMessage("Ödeme listesi CSV olarak dışa aktarıldı.");
-  };
-
-  const handleExportMonthlyReport = () => {
-    const rows: Array<Array<string | number>> = [
-      ["Ay", "Planlanan", "Tahsil Edilen", "Bekleyen", "Gecikmiş"],
-      ...financeReport.monthlyRows.map((row) => [
-        formatMonthKey(row.key),
-        row.planned,
-        row.collected,
-        row.pending,
-        row.overdue,
-      ]),
-    ];
-
-    downloadCsv(`aylik-tahsilat-raporu-${new Date().toISOString().slice(0, 10)}.csv`, rows);
-    setMessage("Aylık tahsilat raporu CSV olarak dışa aktarıldı.");
   };
 
   const handleExportFilteredLeadsExcel = () => {
@@ -4060,26 +4059,6 @@ function App() {
     setMessage(`${filteredTasks.length} görev Excel olarak dışa aktarıldı.`);
   };
 
-  const handleExportFilteredCommunicationsExcel = () => {
-    const stamp = new Date().toISOString().slice(0, 10);
-    const rows = [
-      ["ID", "Aday", "Kanal", "Yön", "Özet", "Notlar", "Görüşme", "Takip"],
-      ...filteredCommunications.map((record) => [
-        record.id,
-        record.leadName || "-",
-        getLabel(record.channel, COMMUNICATION_CHANNEL_LABELS),
-        record.direction,
-        record.summary,
-        record.notes,
-        record.happenedAt,
-        record.nextFollowUpDate || "-",
-      ]),
-    ];
-
-    downloadWorkbook(`iletisim-listesi-${stamp}.xlsx`, [{ name: "İletişim", rows }]);
-    setMessage(`${filteredCommunications.length} iletişim kaydı Excel olarak dışa aktarıldı.`);
-  };
-
   const handleExportParentReport = async (leadId: number) => {
     try {
       setWorking(true);
@@ -4105,30 +4084,6 @@ function App() {
       }
     } catch (exportError) {
       setError(exportError instanceof Error ? exportError.message : "Yönetici özeti raporu oluşturulamadı.");
-    } finally {
-      setWorking(false);
-    }
-  };
-
-  const handleExportFinanceReport = async () => {
-    if (!financeReportLeadId) {
-      setError("Finans raporu için önce bir aday seçin.");
-      return;
-    }
-
-    try {
-      setWorking(true);
-      setError("");
-      const result = await crmApi.exportFinanceReport({
-        leadId: financeReportLeadId,
-        mode: financeReportMode,
-      });
-      if (result.saved) {
-        const modeLabel = financeReportMode === "internal" ? "İç kullanım detay" : "Veliye uygun";
-        setMessage(`${modeLabel} finans raporu oluşturuldu: ${result.path}`);
-      }
-    } catch (exportError) {
-      setError(exportError instanceof Error ? exportError.message : "Finans raporu oluşturulamadı.");
     } finally {
       setWorking(false);
     }
@@ -4206,19 +4161,24 @@ function App() {
 
     if (event.kind === "payment") {
       if (event.leadId) {
-        handleOpenPaymentFromAlert(event.leadId, "upcoming");
+        handleOpenPaymentFromAlert(event.leadId);
       } else {
-        setActiveTab(canManageOps ? "finance" : "leads");
+        setActiveTab(canManageOps ? "financeInstallments" : "leads");
       }
       return;
     }
 
-    if (event.kind === "communication") {
+    if (event.kind === "communication" || event.kind === "appointment" || event.kind === "note") {
       if (event.leadId) {
-        handleOpenCommunicationFromAlert(event.leadId, "withFollowUp");
-      } else {
-        setActiveTab("communication");
+        focusLeadContext(event.leadId);
       }
+      openCommsCenter(
+        event.kind === "appointment"
+          ? { kind: "appointment", leadId: event.leadId }
+          : event.kind === "communication"
+            ? { kind: "followup", leadId: event.leadId }
+            : { kind: null },
+      );
       return;
     }
 
@@ -4230,26 +4190,25 @@ function App() {
     setActiveTab("checklist");
   };
 
-  const handleOpenPaymentFromAlert = (leadId: number, filter: PaymentFilter) => {
+  const handleOpenPaymentFromAlert = (leadId: number) => {
     focusLeadContext(leadId);
     if (!canManageOps) {
       setActiveTab("leads");
       return;
     }
 
-    setActiveTab("finance");
-    setPaymentFilter(filter);
+    setActiveTab("financeCollections");
   };
 
   const handleOpenCommunicationFromAlert = (leadId: number, filter: CommunicationFilter) => {
     focusLeadContext(leadId);
-    setActiveTab("communication");
     setCommunicationFilter(filter);
+    openCommsCenter({ kind: "followup", leadId });
   };
 
   const handleOpenDeadlineAlert = (item: DashboardDeadlineItem) => {
     if (item.kind === "payment") {
-      handleOpenPaymentFromAlert(item.leadId, "upcoming");
+      handleOpenPaymentFromAlert(item.leadId);
       return;
     }
 
@@ -4271,10 +4230,8 @@ function App() {
 
   const handleCompleteDeadlineAlert = async (item: DashboardDeadlineItem) => {
     if (item.kind === "payment") {
-      await runWithRefresh(
-        () => crmApi.togglePaymentInstallment({ installmentId: item.entityId }),
-        "Ödeme tamamlandı olarak işaretlendi.",
-      );
+      handleOpenPaymentFromAlert(item.leadId);
+      setMessage("Tahsilat için Finans > Tahsilatlar ekranını kullanın. Eski ödendi işareti kapatıldı.");
       return;
     }
 
@@ -4309,16 +4266,15 @@ function App() {
     }
     if (item.kind === "payment") {
       if (canManageOps) {
-        setActiveTab("finance");
-        setPaymentFilter(item.bucket === "overdue" ? "overdue" : item.bucket === "upcoming" ? "upcoming" : "pending");
+        setActiveTab("financeCollections");
       } else {
         setActiveTab("leads");
       }
       return;
     }
     if (item.kind === "communication") {
-      setActiveTab("communication");
       setCommunicationFilter(item.bucket === "upcoming" ? "upcoming" : item.bucket === "today" ? "today" : "withFollowUp");
+      openCommsCenter({ kind: "followup", leadId: item.leadId });
       return;
     }
     if (item.kind === "checklist") {
@@ -4346,10 +4302,12 @@ function App() {
       return;
     }
     if (item.kind === "payment") {
-      await runWithRefresh(
-        () => crmApi.togglePaymentInstallment({ installmentId: item.entityId }),
-        "Ödeme tamamlandı olarak işaretlendi.",
-      );
+      if (item.leadId) {
+        handleOpenPaymentFromAlert(item.leadId);
+      } else {
+        setActiveTab("financeCollections");
+      }
+      setMessage("Tahsilat için Finans > Tahsilatlar ekranını kullanın. Eski ödendi işareti kapatıldı.");
       return;
     }
     if (item.kind === "checklist") {
@@ -4418,7 +4376,7 @@ function App() {
                   autoFocus
                   value={loginUsername}
                   onChange={(event) => setLoginUsername(event.target.value)}
-                  placeholder="admin"
+                  placeholder="Kullanıcı adı"
                 />
               </label>
               <label>
@@ -4433,6 +4391,7 @@ function App() {
               </label>
 
               {error ? <p className="banner error">{error}</p> : null}
+              {message ? <p className="banner success">{message}</p> : null}
 
             <button type="submit" disabled={working}>
               {working ? "Giriş yapılıyor..." : "Giriş Yap"}
@@ -4443,14 +4402,12 @@ function App() {
               disabled={working}
               onClick={() => void handleBootstrapAdmin()}
             >
-              İlk yöneticiyi oluştur (cloud kurulum)
+              İlk yöneticiyi oluştur
             </button>
           </form>
 
           <p className="subtext login-hint">
-            Cloud CRM • İlk kurulum: <strong>admin</strong> / <strong>kulucka2026</strong>
-            <br />
-            Veriler Supabase üzerinde tutulur; tüm şubeler online bağlanır.
+            Veriler bulutta tutulur; tüm şubeler online bağlanır.
           </p>
         </section>
       </div>
@@ -4498,6 +4455,12 @@ function App() {
               </button>
             </>
           ) : null}
+          <button type="button" className="secondary" onClick={() => {
+            setNavGroupId("help");
+            setActiveTab("help");
+          }}>
+            Yardım
+          </button>
           <button type="button" className="secondary" onClick={() => void handleLogout()} disabled={working}>
             Çıkış Yap
           </button>
@@ -4558,6 +4521,12 @@ function App() {
               <span className="active-lead-label">Aktif</span>
               <strong>{activeLead.fullName}</strong>
               <small>{activeLead.phone}</small>
+              {activeLead.branchId ? (
+                <small>{branchNameById.get(activeLead.branchId) || "Şube"}</small>
+              ) : null}
+              {activeLead.assignedTeacherName ? (
+                <small>Sorumlu: {activeLead.assignedTeacherName}</small>
+              ) : null}
               <small className="active-lead-count">{activeLeadTimeline.length} olay</small>
             </div>
             <div className="action-row compact">
@@ -4567,8 +4536,36 @@ function App() {
               <button type="button" className="secondary" onClick={() => setActiveTab("tasks")}>
                 Görev
               </button>
-              <button type="button" className="secondary" onClick={() => setActiveTab("communication")}>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => openCommsCenter({ kind: "comm", leadId: activeLead.id })}
+              >
                 İletişim
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => openCommsCenter({ kind: "appointment", leadId: activeLead.id })}
+              >
+                Randevu
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => openCommsCenter({ kind: "followup", leadId: activeLead.id })}
+              >
+                Takip
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => {
+                  setNavGroupId("operations");
+                  setActiveTab("studentNotes");
+                }}
+              >
+                Not
               </button>
               <button
                 type="button"
@@ -4583,13 +4580,15 @@ function App() {
             </div>
           </div>
 
+          <LeadFinanceSummaryCard leadId={activeLead.id} leadName={activeLead.fullName} />
+
           {!leadTimelineCollapsed ? (
             <article className="card lead-timeline">
               <div className="card-head">
                 <div>
                   <h2>Zaman çizelgesi</h2>
                   <p className="subtext">
-                    {activeLead.fullName} · iletişim, görev, not, evrak
+                    {activeLead.fullName} · iletişim, randevu, görev, not, evrak
                     {session.role !== "teacher" ? ", ödeme" : ""} kronolojisi
                   </p>
                 </div>
@@ -4689,15 +4688,14 @@ function App() {
                   <div>
                     <strong>3. İletişim kaydı ekle</strong>
                     <small>
-                      {bootstrap.communications.length > 0 ? "Tamamlandı" : "Operasyon → İletişim"}
+                      {bootstrap.communications.length > 0 ? "Tamamlandı" : "Günlük → İletişim merkezi"}
                     </small>
                   </div>
                   <button
                     type="button"
                     className="secondary"
                     onClick={() => {
-                      setActiveTab("communication");
-                      setShowCommunicationCreateForm(true);
+                      openCommsCenter({ kind: "comm" });
                     }}
                     disabled={bootstrap.communications.length > 0}
                   >
@@ -4813,7 +4811,7 @@ function App() {
                     <button
                       type="button"
                       className="secondary"
-                      onClick={() => openDashboardStat("finance")}
+                      onClick={() => openDashboardStat("financeDashboard")}
                     >
                       Finans
                     </button>
@@ -4850,7 +4848,7 @@ function App() {
                       <button
                         type="button"
                         className="branch-kpi"
-                        onClick={() => openDashboardStat("finance", { paymentFilter: "pending" })}
+                        onClick={() => openDashboardStat("financeInstallments", { paymentFilter: "pending" })}
                       >
                         <span>Bekleyen tahsilat</span>
                         <strong>{formatCurrency(card.pendingAmount)}</strong>
@@ -4859,7 +4857,7 @@ function App() {
                       <button
                         type="button"
                         className="branch-kpi danger"
-                        onClick={() => openDashboardStat("finance", { paymentFilter: "overdue" })}
+                        onClick={() => openDashboardStat("financeInstallments", { paymentFilter: "overdue" })}
                       >
                         <span>Geciken</span>
                         <strong>{formatCurrency(card.overdueAmount)}</strong>
@@ -4881,6 +4879,7 @@ function App() {
 
                     <div className="branch-report-foot">
                       <small>Bekleyen görev: {card.pendingTasks}</small>
+                      <small>İletişim: {card.communicationCount} · Randevu: {card.appointmentCount}</small>
                       <button type="button" className="secondary" onClick={() => openDashboardStat("tasks")}>
                         Görevler
                       </button>
@@ -4974,14 +4973,14 @@ function App() {
                 <h2>Bekleyen Evrak</h2>
                 <strong>{bootstrap.stats.pendingChecklistItems}</strong>
               </button>
-              <button type="button" className="stat-card" onClick={() => openDashboardStat("finance")}>
+              <button type="button" className="stat-card" onClick={() => openDashboardStat("financeSettings")}>
                 <h2>Onaylı Burs</h2>
                 <strong>{bootstrap.stats.approvedScholarships}</strong>
               </button>
               <button
                 type="button"
                 className="stat-card"
-                onClick={() => openDashboardStat("finance", { paymentFilter: "pending" })}
+                onClick={() => openDashboardStat("financeInstallments", { paymentFilter: "pending" })}
               >
                 <h2>Bekleyen Taksit</h2>
                 <strong>{bootstrap.stats.pendingPayments}</strong>
@@ -4989,7 +4988,7 @@ function App() {
               <button
                 type="button"
                 className="stat-card"
-                onClick={() => openDashboardStat("finance", { paymentFilter: "overdue" })}
+                onClick={() => openDashboardStat("financeInstallments", { paymentFilter: "overdue" })}
               >
                 <h2>Gecikmiş Taksit</h2>
                 <strong>{bootstrap.stats.overduePayments}</strong>
@@ -5109,13 +5108,13 @@ function App() {
                         <strong>{payment.leadName || "Bilinmiyor"}</strong>
                         <small>
                           {payment.title} • Vade: {formatDate(payment.dueDate)} •{" "}
-                          {formatCurrency(payment.amount)}
+                          {formatMoneyWithTry(payment.amount, payment.currency, exchange.rates)}
                         </small>
                       </div>
                       <button
                         type="button"
                         className="secondary"
-                        onClick={() => handleOpenPaymentFromAlert(payment.leadId, "overdue")}
+                        onClick={() => handleOpenPaymentFromAlert(payment.leadId)}
                         disabled={working}
                       >
                         Ödeme Kaydına Git
@@ -5145,7 +5144,7 @@ function App() {
                             {item.kind === "payment" ? "Ödeme" : "Checklist"} • {item.title} •{" "}
                             Vade: {formatDate(item.dueDate)}
                             {item.kind === "payment" && item.amount !== undefined
-                              ? ` • ${formatCurrency(item.amount)}`
+                              ? ` • ${formatMoney(item.amount, item.currency || "TRY")}`
                               : ""}
                           </small>
                         </div>
@@ -5197,7 +5196,7 @@ function App() {
                             {item.kind === "payment" ? "Ödeme" : "Checklist"} • {item.title} •{" "}
                             Vade: {formatDate(item.dueDate)}
                             {item.kind === "payment" && item.amount !== undefined
-                              ? ` • ${formatCurrency(item.amount)}`
+                              ? ` • ${formatMoney(item.amount, item.currency || "TRY")}`
                               : ""}
                           </small>
                         </div>
@@ -5446,10 +5445,22 @@ function App() {
           <article className="card calendar-day-panel">
             <div className="card-head">
               <h2>{selectedCalendarDayLabel}</h2>
-              <span className="subtext">{selectedDayEvents.length} kayıt</span>
+              <div className="action-row compact">
+                <span className="subtext">{selectedDayEvents.length} kayıt</span>
+                {showCalendarAddForm ? null : (
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => setShowCalendarAddForm(true)}
+                    disabled={working}
+                  >
+                    + Bu güne ekle
+                  </button>
+                )}
+              </div>
             </div>
             {selectedDayEvents.length === 0 ? (
-              <p className="subtext">Bu günde vade veya takip kaydı yok.</p>
+              <p className="subtext">Bu günde henüz kayıt yok.</p>
             ) : (
               <ul className="calendar-event-list">
                 {selectedDayEvents.map((event) => (
@@ -5462,13 +5473,92 @@ function App() {
                         {event.subtitle ? ` • ${event.subtitle}` : ""}
                       </small>
                     </div>
-                    <button type="button" className="secondary" onClick={() => handleOpenCalendarEvent(event)}>
-                      Git
-                    </button>
+                    <div className="action-row compact">
+                      {event.kind === "note" ? (
+                        <button
+                          type="button"
+                          className="danger"
+                          onClick={() =>
+                            void runWithRefresh(
+                              () => crmApi.deleteCalendarEntry({ entryId: event.entityId }),
+                              "Takvim kaydı silindi.",
+                            )
+                          }
+                          disabled={working}
+                        >
+                          Sil
+                        </button>
+                      ) : (
+                        <button type="button" className="secondary" onClick={() => handleOpenCalendarEvent(event)}>
+                          Git
+                        </button>
+                      )}
+                    </div>
                   </li>
                 ))}
               </ul>
             )}
+
+            {showCalendarAddForm ? (
+            <form className="calendar-add-form" onSubmit={(event) => void handleCalendarEntrySubmit(event)}>
+              <div className="card-head">
+                <h3>Bu güne ekle</h3>
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => {
+                    setShowCalendarAddForm(false);
+                    setCalendarEntryForm({ title: "", body: "", leadId: null });
+                  }}
+                  disabled={working}
+                >
+                  Kapat
+                </button>
+              </div>
+              <label>
+                Başlık
+                <input
+                  required
+                  value={calendarEntryForm.title}
+                  onChange={(event) =>
+                    setCalendarEntryForm((previous) => ({ ...previous, title: event.target.value }))
+                  }
+                />
+              </label>
+              <label>
+                İçerik
+                <textarea
+                  className="task-body-field"
+                  rows={5}
+                  value={calendarEntryForm.body}
+                  onChange={(event) =>
+                    setCalendarEntryForm((previous) => ({ ...previous, body: event.target.value }))
+                  }
+                />
+              </label>
+              <LeadLookupBar
+                lookup={leadLookups.calendarForm}
+                leads={sortedLeads}
+                teachers={allAssignableTeachers}
+                disabled={working}
+                variant="form"
+                hideClear
+                leadLabel="İlgili aday (opsiyonel)"
+                leadValue={calendarEntryForm.leadId != null ? String(calendarEntryForm.leadId) : ""}
+                emptyLeadOption={{ value: "", label: "Seçili değil" }}
+                onLeadChange={(value) =>
+                  setCalendarEntryForm((previous) => ({
+                    ...previous,
+                    leadId: value ? Number(value) : null,
+                  }))
+                }
+                onLookupChange={(next) => setLeadLookup("calendarForm", next)}
+              />
+              <button type="submit" disabled={working}>
+                Güne kaydet
+              </button>
+            </form>
+            ) : null}
           </article>
         </section>
       ) : null}
@@ -5480,7 +5570,13 @@ function App() {
               <div className="card-head">
                 <div>
                   <h2>{editingLeadId ? "Adayı Düzenle" : "Yeni Öğrenci Adayı"}</h2>
-                  <p className="subtext">Zorunlu alanlar: ad soyad ve telefon.</p>
+                  <p className="subtext">
+                    Zorunlu alanlar: ad soyad ve telefon
+                    {isAdmin ? " · şube seçimi" : ""}
+                    {isTeacher
+                      ? ". Adayı düzenleyebilir ve birden fazla sorumlu öğretmen atayabilirsiniz."
+                      : ". Sorumlu öğretmenler opsiyoneldir; birden fazla seçilebilir."}
+                  </p>
                 </div>
                 <button
                   type="button"
@@ -5605,6 +5701,54 @@ function App() {
                     ))}
                   </select>
                 </label>
+
+                {canManageOps ? (
+                  <label>
+                    Şube
+                    <select
+                      required={isAdmin}
+                      value={
+                        isAdmin
+                          ? leadForm.branchId || ""
+                          : session?.branchId || leadForm.branchId || ""
+                      }
+                      disabled={!isAdmin || working}
+                      onChange={(event) => {
+                        const nextBranchId = event.target.value || null;
+                        setLeadForm((previous) => ({
+                          ...previous,
+                          branchId: nextBranchId,
+                          assignedTeacherId: null,
+                          assignedTeacherIds: [],
+                        }));
+                      }}
+                    >
+                      {isAdmin ? <option value="">Şube seçin</option> : null}
+                      {leadBranchOptions.map((branch) => (
+                        <option key={branch.id} value={branch.id}>
+                          {branch.name}
+                          {branch.city ? ` (${branch.city})` : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : null}
+
+                {canManageOps || isTeacher ? (
+                  <TeacherChipPicker
+                    teachers={assignableTeachersForLeadForm}
+                    selectedIds={leadForm.assignedTeacherIds || []}
+                    disabled={working}
+                    lockedIds={isTeacher && session?.userId ? [session.userId] : []}
+                    onChange={(ids) =>
+                      setLeadForm((previous) => ({
+                        ...previous,
+                        assignedTeacherIds: ids,
+                        assignedTeacherId: ids[0] ?? null,
+                      }))
+                    }
+                  />
+                ) : null}
               </div>
 
               <label>
@@ -5665,6 +5809,12 @@ function App() {
                       programType: previous.programType || EMPTY_LEAD.programType,
                       stage: previous.stage || EMPTY_LEAD.stage,
                       source: previous.source || EMPTY_LEAD.source,
+                      branchId:
+                        session?.role === "admin"
+                          ? previous.branchId || session.branchId || leadBranchOptions[0]?.id || null
+                          : session?.branchId || null,
+                      assignedTeacherId: session?.role === "teacher" ? session.userId : null,
+      assignedTeacherIds: session?.role === "teacher" && session.userId ? [session.userId] : [],
                     }));
                     setShowLeadCreateForm(true);
                   }}
@@ -5676,16 +5826,16 @@ function App() {
             </div>
 
             <div className="filter-row lead-filter-row">
-              <label className="lead-search-field">
-                Ara
-                <input
-                  ref={leadSearchInputRef}
-                  type="search"
-                  placeholder="Ad, telefon, e-posta ara..."
-                  value={leadSearchQuery}
-                  onChange={(event) => setLeadSearchQuery(event.target.value)}
-                />
-              </label>
+              <LeadLookupBar
+                lookup={leadLookups.leads}
+                leads={sortedLeads}
+                teachers={allAssignableTeachers}
+                disabled={working}
+                hideLeadSelect
+                hideClear
+                searchInputRef={leadSearchInputRef}
+                onLookupChange={(next) => setLeadLookup("leads", next)}
+              />
               <label>
                 Aşama
                 <select
@@ -5716,9 +5866,10 @@ function App() {
               </label>
               <button
                 type="button"
-                className="secondary"
+                className="secondary filter-clear-btn"
+                disabled={working}
                 onClick={() => {
-                  setLeadSearchQuery("");
+                  setLeadLookup("leads", { ...EMPTY_LEAD_LOOKUP });
                   setLeadStageFilter("all");
                   setLeadSourceFilter("all");
                 }}
@@ -5734,6 +5885,8 @@ function App() {
                     <th>Ad Soyad</th>
                     <th>Program</th>
                     <th>Aşama</th>
+                    {isAdmin ? <th>Şube</th> : null}
+                    <th>Sorumlu</th>
                     <th>Kaynak</th>
                     <th>Son İşlem</th>
                     <th>İşlemler</th>
@@ -5742,7 +5895,7 @@ function App() {
                 <tbody>
                   {filteredLeads.length === 0 ? (
                     <tr>
-                      <td colSpan={6}>
+                      <td colSpan={7 + (isAdmin ? 1 : 0)}>
                         <div className="empty-state">
                           <p>
                             {sortedLeads.length === 0
@@ -5754,7 +5907,7 @@ function App() {
                               type="button"
                               onClick={() => {
                                 setEditingLeadId(null);
-                                setShowLeadCreateForm(true);
+                                openNewLeadShortcut();
                               }}
                             >
                               İlk adayı ekle
@@ -5764,7 +5917,7 @@ function App() {
                               type="button"
                               className="secondary"
                               onClick={() => {
-                                setLeadSearchQuery("");
+                                setLeadLookup("leads", { draft: "", query: "", teacherId: "all" });
                                 setLeadStageFilter("all");
                                 setLeadSourceFilter("all");
                               }}
@@ -5809,6 +5962,12 @@ function App() {
                             </select>
                           </div>
                         </td>
+                        {isAdmin ? (
+                          <td>
+                            {lead.branchId ? branchNameById.get(lead.branchId) || "—" : "—"}
+                          </td>
+                        ) : null}
+                        <td>{lead.assignedTeacherNames || lead.assignedTeacherName || "Atanmadı"}</td>
                         <td>{getLabel(lead.source, SOURCE_LABELS)}</td>
                         <td>{formatDate(lead.updatedAt)}</td>
                         <td>
@@ -5837,16 +5996,14 @@ function App() {
                             >
                               Veli PDF
                             </button>
-                            {canManageOps ? (
-                              <button
-                                type="button"
-                                className="danger"
-                                onClick={() => void handleSoftDeleteLead(lead.id)}
-                                disabled={working}
-                              >
-                                Çöpe Taşı
-                              </button>
-                            ) : null}
+                            <button
+                              type="button"
+                              className="danger"
+                              onClick={() => void handleSoftDeleteLead(lead.id)}
+                              disabled={working}
+                            >
+                              Çöpe Taşı
+                            </button>
                           </div>
                         </td>
                       </tr>
@@ -5863,7 +6020,7 @@ function App() {
         <section className="dataops-layout">
           <article className="card">
             <div className="card-head">
-              <h2>Envanter Formu Toplu Öğrenci Yükleme</h2>
+              <h2>Toplu Öğrenci Yükleme</h2>
               <span className="subtext">
                 Desteklenen:{" "}
                 {bootstrap.metadata.importAllowedExtensions
@@ -5873,13 +6030,13 @@ function App() {
               </span>
             </div>
             <p className="subtext">
-              Dosya, <strong>Kuluçka Öğrenci Kayıt Bilgi Envanteri ve Tanılama Formu (Yanıtlar)</strong>{" "}
-              Excel export’u ile aynı sütunlara uymalıdır. İlk sayfadaki her yanıt satırı bir aday
-              olarak eklenir; telefon veya e-posta eşleşenler çift kayıt sayılır.
+              Yeterli sütunlar: <strong>İsim</strong> ve <strong>Program Türü</strong>. Telefon yoksa
+              geçici bir 555… numarası yazılır; öğretmen kaydı açıp düzeltir. Envanter formu Excel’i
+              de aynı yerden yüklenir; telefon veya e-posta eşleşenler çift kayıt sayılır.
             </p>
             <div className="action-row">
               <button type="button" onClick={() => void handleImportLeads()} disabled={working}>
-                Envanter Dosyasını Seç ve Yükle
+                Excel Seç ve Yükle
               </button>
             </div>
 
@@ -5991,10 +6148,11 @@ function App() {
           <article className="card">
             <div className="card-head">
               <h2>Çöp Kutusu</h2>
-              <span className="subtext">{deletedLeads.length} kayıt</span>
+              <span className="subtext">{deletedLeads.length} aday</span>
             </div>
+            <h3>Adaylar</h3>
             {deletedLeads.length === 0 ? (
-              <p className="subtext">Çöp kutusu boş.</p>
+              <p className="subtext">Silinmiş aday yok.</p>
             ) : (
               <div className="table-wrap">
                 <table>
@@ -6018,6 +6176,7 @@ function App() {
                             {getLabel(lead.stage, STAGE_LABELS)}
                           </span>
                         </td>
+                        <td>{lead.deletedAt ? formatDate(lead.deletedAt) : "-"}</td>
                         <td>
                           {lead.mergedIntoLeadName
                             ? `${lead.mergedIntoLeadName} (#${lead.mergedIntoLeadId})`
@@ -6039,6 +6198,15 @@ function App() {
                 </table>
               </div>
             )}
+            {canManageOps ? (
+              <DeletedSalesTrash
+                working={working}
+                setWorking={setWorking}
+                setError={setError}
+                setMessage={setMessage}
+                refreshKey={liveSyncKey}
+              />
+            ) : null}
           </article>
         </section>
       ) : null}
@@ -6072,6 +6240,19 @@ function App() {
               </label>
 
               <label>
+                Görev İçeriği
+                <textarea
+                  className="task-body-field"
+                  rows={8}
+                  value={taskForm.body ?? ""}
+                  onChange={(event) =>
+                    setTaskForm((previous) => ({ ...previous, body: event.target.value }))
+                  }
+                  placeholder="Görev ayrıntısı, notlar, yapılacaklar..."
+                />
+              </label>
+
+              <label>
                 Sorumlu
                 <input
                   value={taskForm.owner ?? ""}
@@ -6092,25 +6273,55 @@ function App() {
                 />
               </label>
 
-              <label>
-                İlgili Aday
-                <select
-                  value={taskForm.leadId ?? ""}
-                  onChange={(event) =>
-                    setTaskForm((previous) => ({
-                      ...previous,
-                      leadId: event.target.value ? Number(event.target.value) : null,
-                    }))
+              <LeadLookupBar
+                lookup={leadLookups.taskForm}
+                leads={sortedLeads}
+                teachers={allAssignableTeachers}
+                disabled={working}
+                variant="form"
+                hideClear
+                leadLabel="İlgili Aday"
+                leadValue={taskForm.leadId != null ? String(taskForm.leadId) : ""}
+                emptyLeadOption={{ value: "", label: "Seçili değil" }}
+                onLeadChange={(value) => {
+                  const nextId = value ? Number(value) : null;
+                  const lead = nextId ? sortedLeads.find((item) => item.id === nextId) : null;
+                  setTaskForm((previous) => ({
+                    ...previous,
+                    leadId: nextId,
+                    assignedTeacherIds: lead?.assignedTeacherIds || [],
+                  }));
+                }}
+                onLookupChange={(next) => setLeadLookup("taskForm", next)}
+              />
+
+              {taskForm.leadId ? (
+                <TeacherChipPicker
+                  teachers={(() => {
+                    const lead = sortedLeads.find((item) => item.id === taskForm.leadId);
+                    const branchTeachers = allAssignableTeachers.filter(
+                      (teacher) => !lead?.branchId || teacher.branchId === lead.branchId,
+                    );
+                    const selected = allAssignableTeachers.filter((teacher) =>
+                      (taskForm.assignedTeacherIds || []).includes(teacher.id),
+                    );
+                    const seen = new Set<string>();
+                    return [...branchTeachers, ...selected].filter((teacher) => {
+                      if (seen.has(teacher.id)) {
+                        return false;
+                      }
+                      seen.add(teacher.id);
+                      return true;
+                    });
+                  })()}
+                  selectedIds={taskForm.assignedTeacherIds || []}
+                  disabled={working}
+                  label="Öğrenciye sorumlu öğretmenler"
+                  onChange={(ids) =>
+                    setTaskForm((previous) => ({ ...previous, assignedTeacherIds: ids }))
                   }
-                >
-                  <option value="">Seçili değil</option>
-                  {sortedLeads.map((lead) => (
-                    <option key={lead.id} value={lead.id}>
-                      {lead.fullName}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                />
+              ) : null}
 
               <button type="submit" disabled={working}>
                 Görevi Ekle
@@ -6135,31 +6346,19 @@ function App() {
                 </button>
               </div>
             </div>
-            <div className="filter-row quick-lead-filter-row">
-              <label>
-                Hızlı aday filtresi
-                <select
-                  value={taskLeadFilter}
-                  onChange={(event) => setTaskLeadFilter(event.target.value)}
-                  disabled={working}
-                >
-                  <option value="all">Tüm adaylar</option>
-                  <option value="">Adaysız görevler</option>
-                  {sortedLeads.map((lead) => (
-                    <option key={lead.id} value={String(lead.id)}>
-                      {lead.fullName}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <button
-                type="button"
-                className="secondary"
-                onClick={() => setTaskLeadFilter("all")}
-              >
-                Filtreyi Temizle
-              </button>
-            </div>
+            <LeadLookupBar
+              lookup={leadLookups.tasks}
+              leads={sortedLeads}
+              teachers={allAssignableTeachers}
+              disabled={working}
+              leadLabel="Hızlı aday filtresi"
+              leadValue={taskLeadFilter}
+              emptyLeadOption={{ value: "all", label: "Tüm adaylar" }}
+              extraLeadOptions={[{ value: "", label: "Adaysız görevler" }]}
+              onLeadChange={setTaskLeadFilter}
+              onLookupChange={(next) => setLeadLookup("tasks", next)}
+              onClear={() => setTaskLeadFilter("all")}
+            />
             <ul className="task-list">
               {filteredTasks.length === 0 ? (
                 <li className="empty-state-item">
@@ -6207,6 +6406,7 @@ function App() {
                       />
                       <span>
                         <strong>{task.title}</strong>
+                        {task.body ? <p className="task-body-preview">{task.body}</p> : null}
                         <small>
                           {getOwnerLabel(task.owner)} | Aday: {task.leadName || "-"}
                         </small>
@@ -6235,365 +6435,37 @@ function App() {
         </section>
       ) : null}
 
-      {activeTab === "communication" ? (
-        <section className="communication-layout">
-          <div className={`content-grid ${showCommunicationCreateForm ? "" : "form-collapsed"}`.trim()}>
-            {showCommunicationCreateForm ? (
-            <form className="card form-card" onSubmit={handleCommunicationSubmit}>
-              <div className="card-head">
-                <h2>Yeni İletişim Kaydı</h2>
-                <button
-                  type="button"
-                  className="secondary"
-                  onClick={() => setShowCommunicationCreateForm(false)}
-                  disabled={working}
-                >
-                  Kapat
-                </button>
-              </div>
-
-              <label>
-                Öğrenci Adayı
-                <select
-                  value={communicationForm.leadId ?? ""}
-                  onChange={(event) =>
-                    setCommunicationForm((previous) => ({
-                      ...previous,
-                      leadId: event.target.value ? Number(event.target.value) : null,
-                    }))
-                  }
-                >
-                  <option value="">Seçili değil</option>
-                  {sortedLeads.map((lead) => (
-                    <option key={lead.id} value={lead.id}>
-                      {lead.fullName}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label>
-                Kanal
-                <select
-                  value={communicationForm.channel}
-                  onChange={(event) =>
-                    setCommunicationForm((previous) => ({
-                      ...previous,
-                      channel: event.target.value,
-                    }))
-                  }
-                >
-                  {bootstrap.metadata.communicationChannels.map((channel) => (
-                    <option key={channel} value={channel}>
-                      {getLabel(channel, COMMUNICATION_CHANNEL_LABELS)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label>
-                Yön
-                <select
-                  value={communicationForm.direction}
-                  onChange={(event) =>
-                    setCommunicationForm((previous) => ({
-                      ...previous,
-                      direction: event.target.value as NonNullable<CreateCommunicationLogInput["direction"]>,
-                    }))
-                  }
-                >
-                  {bootstrap.metadata.communicationDirections.map((direction) => (
-                    <option key={direction} value={direction}>
-                      {direction}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label>
-                Görüşme Tarihi
-                <input
-                  type="datetime-local"
-                  value={communicationForm.happenedAt ?? ""}
-                  onChange={(event) =>
-                    setCommunicationForm((previous) => ({
-                      ...previous,
-                      happenedAt: event.target.value,
-                    }))
-                  }
-                />
-              </label>
-
-              <label>
-                Özet
-                <input
-                  required
-                  placeholder="Veli ile burs detayları konuşuldu..."
-                  value={communicationForm.summary}
-                  onChange={(event) =>
-                    setCommunicationForm((previous) => ({
-                      ...previous,
-                      summary: event.target.value,
-                    }))
-                  }
-                />
-              </label>
-
-              <label>
-                Sonraki Takip Tarihi
-                <input
-                  type="date"
-                  value={communicationForm.nextFollowUpDate ?? ""}
-                  onChange={(event) =>
-                    setCommunicationForm((previous) => ({
-                      ...previous,
-                      nextFollowUpDate: event.target.value,
-                    }))
-                  }
-                />
-              </label>
-
-              <label>
-                Notlar
-                <textarea
-                  value={communicationForm.notes ?? ""}
-                  onChange={(event) =>
-                    setCommunicationForm((previous) => ({
-                      ...previous,
-                      notes: event.target.value,
-                    }))
-                  }
-                />
-              </label>
-
-              <button type="submit" disabled={working}>
-                İletişim Kaydı Ekle
-              </button>
-            </form>
-            ) : null}
-
-            <article className="card">
-              <div className="card-head">
-                <h2>İletişim Geçmişi ve Takip Merkezi</h2>
-                <div className="action-row compact">
-                  <button
-                    type="button"
-                    className="secondary"
-                    onClick={handleExportFilteredCommunicationsExcel}
-                    disabled={working || filteredCommunications.length === 0}
-                  >
-                    Excel
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowCommunicationCreateForm(true)}
-                    disabled={working}
-                  >
-                    + Yeni İletişim
-                  </button>
-                </div>
-              </div>
-              <div className="finance-summary-grid">
-                <div className="mini-stat">
-                  <span>Toplam Kayıt</span>
-                  <strong>{communications.length}</strong>
-                </div>
-                <div className="mini-stat">
-                  <span>Bugün Takip</span>
-                  <strong>{todayCommunicationFollowUps.length}</strong>
-                </div>
-                <div className="mini-stat">
-                  <span>{UPCOMING_DUE_DAYS} Gün İçinde Takip</span>
-                  <strong>{upcomingCommunicationFollowUps.length}</strong>
-                </div>
-              </div>
-
-              <div className="filter-row">
-                <button
-                  type="button"
-                  className={communicationFilter === "all" ? "active-filter" : "secondary"}
-                  onClick={() => setCommunicationFilter("all")}
-                >
-                  Tümü ({communications.length})
-                </button>
-                <button
-                  type="button"
-                  className={communicationFilter === "today" ? "active-filter" : "secondary"}
-                  onClick={() => setCommunicationFilter("today")}
-                >
-                  Bugün Takip ({todayCommunicationFollowUps.length})
-                </button>
-                <button
-                  type="button"
-                  className={communicationFilter === "upcoming" ? "active-filter" : "secondary"}
-                  onClick={() => setCommunicationFilter("upcoming")}
-                >
-                  Yaklaşan ({upcomingCommunicationFollowUps.length})
-                </button>
-                <button
-                  type="button"
-                  className={communicationFilter === "withFollowUp" ? "active-filter" : "secondary"}
-                  onClick={() => setCommunicationFilter("withFollowUp")}
-                >
-                  Takip Planlı ({communications.filter((record) => record.nextFollowUpDate !== "").length})
-                </button>
-                <button
-                  type="button"
-                  className={communicationFilter === "noFollowUp" ? "active-filter" : "secondary"}
-                  onClick={() => setCommunicationFilter("noFollowUp")}
-                >
-                  Takipsiz ({communications.filter((record) => record.nextFollowUpDate === "").length})
-                </button>
-              </div>
-
-              <div className="filter-row quick-lead-filter-row">
-                <label>
-                  Hızlı aday filtresi
-                  <select
-                    value={communicationLeadFilter}
-                    onChange={(event) => setCommunicationLeadFilter(event.target.value)}
-                  >
-                    <option value="all">Tüm adaylar</option>
-                    {sortedLeads.map((lead) => (
-                      <option key={lead.id} value={String(lead.id)}>
-                        {lead.fullName}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <button
-                  type="button"
-                  className="secondary"
-                  onClick={() => setCommunicationLeadFilter("all")}
-                >
-                  Filtreyi Temizle
-                </button>
-              </div>
-
-              <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Aday</th>
-                      <th>Kanal / Yön</th>
-                      <th>Özet</th>
-                      <th>Görüşme Tarihi</th>
-                      <th>Takip Tarihi</th>
-                      <th>İşlem</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredCommunications.length === 0 ? (
-                      <tr>
-                        <td colSpan={6}>
-                          <div className="empty-state">
-                            <p>
-                              {communications.length === 0
-                                ? "Henüz iletişim kaydı bulunmuyor."
-                                : "Seçili filtreye uygun iletişim kaydı yok."}
-                            </p>
-                            {communications.length === 0 ? (
-                              <button type="button" onClick={() => setShowCommunicationCreateForm(true)}>
-                                İlk iletişim kaydını ekle
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                className="secondary"
-                                onClick={() => {
-                                  setCommunicationFilter("all");
-                                  setCommunicationLeadFilter("all");
-                                }}
-                              >
-                                Filtreyi temizle
-                              </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    ) : (
-                      filteredCommunications.map((record) => {
-                        const followUpDiff = getDayDifferenceFromReference(
-                          record.nextFollowUpDate,
-                          todayStart,
-                        );
-                        const isTodayFollowUp = followUpDiff === 0;
-                        const isUpcomingFollowUp =
-                          followUpDiff !== null && followUpDiff >= 1 && followUpDiff <= UPCOMING_DUE_DAYS;
-                        const isOverdueFollowUp = followUpDiff !== null && followUpDiff < 0;
-
-                        return (
-                          <tr
-                            key={record.id}
-                            className={[
-                              isOverdueFollowUp ? "row-overdue" : "",
-                              isUpcomingFollowUp ? "row-upcoming" : "",
-                              isTodayFollowUp ? "row-highlight" : "",
-                              activeLeadId !== null && record.leadId === activeLeadId
-                                ? "row-active-lead"
-                                : "",
-                            ]
-                              .filter(Boolean)
-                              .join(" ")}
-                          >
-                            <td>{record.leadName || "-"}</td>
-                            <td>
-                              <span className="channel-chip">
-                                {getLabel(record.channel, COMMUNICATION_CHANNEL_LABELS)}
-                              </span>
-                              <small>{record.direction}</small>
-                            </td>
-                            <td>
-                              <strong>{record.summary}</strong>
-                              {record.notes ? <small>{record.notes}</small> : <small>Not yok</small>}
-                            </td>
-                            <td>{formatDate(record.happenedAt)}</td>
-                            <td>
-                              <div className="due-cell">
-                                <span>{record.nextFollowUpDate ? formatDate(record.nextFollowUpDate) : "-"}</span>
-                                {isTodayFollowUp ? (
-                                  <small className="status-chip upcoming">Bugün takip</small>
-                                ) : null}
-                                {isUpcomingFollowUp ? (
-                                  <small className="status-chip upcoming">{UPCOMING_DUE_DAYS} gün içinde</small>
-                                ) : null}
-                                {isOverdueFollowUp ? (
-                                  <small className="status-chip overdue">Takip gecikmiş</small>
-                                ) : null}
-                              </div>
-                            </td>
-                            <td>
-                              <div className="action-row compact">
-                                {record.nextFollowUpDate ? (
-                                  <button
-                                    type="button"
-                                    className="secondary"
-                                    onClick={() => void handleClearCommunicationFollowUp(record.id)}
-                                    disabled={working}
-                                  >
-                                    Takibi Tamamla
-                                  </button>
-                                ) : null}
-                                <button
-                                  type="button"
-                                  className="danger"
-                                  onClick={() => void handleDeleteCommunication(record.id)}
-                                  disabled={working}
-                                >
-                                  Sil
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </article>
-          </div>
-        </section>
+      {activeTab === "communication" && session ? (
+        <CommsWorkspace
+          session={session}
+          leads={sortedLeads}
+          teachers={commsOwnerUsers}
+          communications={communications}
+          appointments={appointments}
+          calendarNotes={calendarEntries}
+          calendarEvents={calendarEvents}
+          working={working}
+          setWorking={setWorking}
+          setError={setError}
+          setMessage={setMessage}
+          liveSyncKey={liveSyncKey}
+          intent={commsIntent}
+          followFilter={communicationFilter}
+          onIntentConsumed={() => setCommsIntent(null)}
+          onRefresh={async () => {
+            const data = await crmApi.getBootstrap();
+            setBootstrap(data);
+            if (data.session) {
+              setSession(data.session);
+            }
+          }}
+          onOpenNotes={(leadId) => {
+            focusLeadContext(leadId);
+            setNavGroupId("operations");
+            setActiveTab("studentNotes");
+          }}
+          onOpenDayEvent={handleOpenCalendarEvent}
+        />
       ) : null}
 
       {activeTab === "documents" ? (
@@ -6613,26 +6485,25 @@ function App() {
                 </button>
               </div>
 
-              <label>
-                Öğrenci Adayı
-                <select
-                  value={documentForm.leadId ?? ""}
-                  onChange={(event) =>
-                    setDocumentForm((previous) => ({
-                      ...previous,
-                      leadId: event.target.value ? Number(event.target.value) : null,
-                      checklistItemId: null,
-                    }))
-                  }
-                >
-                  <option value="">Seçili değil</option>
-                  {sortedLeads.map((lead) => (
-                    <option key={lead.id} value={lead.id}>
-                      {lead.fullName}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <LeadLookupBar
+                lookup={leadLookups.documentForm}
+                leads={sortedLeads}
+                teachers={allAssignableTeachers}
+                disabled={working}
+                variant="form"
+                hideClear
+                leadLabel="Öğrenci Adayı"
+                leadValue={documentForm.leadId != null ? String(documentForm.leadId) : ""}
+                emptyLeadOption={{ value: "", label: "Seçili değil" }}
+                onLeadChange={(value) =>
+                  setDocumentForm((previous) => ({
+                    ...previous,
+                    leadId: value ? Number(value) : null,
+                    checklistItemId: null,
+                  }))
+                }
+                onLookupChange={(next) => setLeadLookup("documentForm", next)}
+              />
 
               <label>
                 Bağlı Checklist Maddesi (opsiyonel)
@@ -6721,30 +6592,18 @@ function App() {
                 </div>
               </div>
 
-              <div className="filter-row document-filter-row">
-                <label>
-                  Aday filtresi
-                  <select
-                    value={documentLeadFilter}
-                    onChange={(event) => setDocumentLeadFilter(event.target.value)}
-                    disabled={working}
-                  >
-                    <option value="all">Tüm adaylar</option>
-                    {sortedLeads.map((lead) => (
-                      <option key={lead.id} value={String(lead.id)}>
-                        {lead.fullName}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <button
-                  type="button"
-                  className="secondary"
-                  onClick={() => setDocumentLeadFilter("all")}
-                >
-                  Filtreyi Temizle
-                </button>
-              </div>
+              <LeadLookupBar
+                lookup={leadLookups.documents}
+                leads={sortedLeads}
+                teachers={allAssignableTeachers}
+                disabled={working}
+                leadLabel="Aday filtresi"
+                leadValue={documentLeadFilter}
+                emptyLeadOption={{ value: "all", label: "Tüm adaylar" }}
+                onLeadChange={setDocumentLeadFilter}
+                onLookupChange={(next) => setLeadLookup("documents", next)}
+                onClear={() => setDocumentLeadFilter("all")}
+              />
 
               <div className="table-wrap">
                 <table>
@@ -6959,25 +6818,23 @@ function App() {
                 <small>{ROLE_LABELS[session.role]}</small>
               </div>
 
-              <label>
-                Öğrenci Adayı
-                <select
-                  value={studentNoteForm.leadId ?? ""}
-                  onChange={(event) =>
-                    setStudentNoteForm((previous) => ({
-                      ...previous,
-                      leadId: event.target.value ? Number(event.target.value) : null,
-                    }))
-                  }
-                >
-                  <option value="">Seçili değil</option>
-                  {sortedLeads.map((lead) => (
-                    <option key={lead.id} value={lead.id}>
-                      {lead.fullName}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <LeadLookupBar
+                lookup={leadLookups.noteForm}
+                leads={sortedLeads}
+                teachers={allAssignableTeachers}
+                variant="form"
+                hideClear
+                leadLabel="Öğrenci Adayı"
+                leadValue={studentNoteForm.leadId != null ? String(studentNoteForm.leadId) : ""}
+                emptyLeadOption={{ value: "", label: "Seçili değil" }}
+                onLeadChange={(value) =>
+                  setStudentNoteForm((previous) => ({
+                    ...previous,
+                    leadId: value ? Number(value) : null,
+                  }))
+                }
+                onLookupChange={(next) => setLeadLookup("noteForm", next)}
+              />
 
               <label>
                 Not Başlığı
@@ -7065,30 +6922,18 @@ function App() {
               </div>
             </div>
 
-            <div className="filter-row student-note-filter-row">
-              <label>
-                Öğrenci filtresi
-                <select
-                  value={studentNoteLeadFilter}
-                  onChange={(event) => setStudentNoteLeadFilter(event.target.value)}
-                  disabled={working}
-                >
-                  <option value="all">Tüm adaylar</option>
-                  {sortedLeads.map((lead) => (
-                    <option key={lead.id} value={String(lead.id)}>
-                      {lead.fullName}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <button
-                type="button"
-                className="secondary"
-                onClick={() => setStudentNoteLeadFilter("all")}
-              >
-                Filtreyi Temizle
-              </button>
-            </div>
+            <LeadLookupBar
+              lookup={leadLookups.notes}
+              leads={sortedLeads}
+              teachers={allAssignableTeachers}
+              disabled={working}
+              leadLabel="Öğrenci filtresi"
+              leadValue={studentNoteLeadFilter}
+              emptyLeadOption={{ value: "all", label: "Tüm adaylar" }}
+              onLeadChange={setStudentNoteLeadFilter}
+              onLookupChange={(next) => setLeadLookup("notes", next)}
+              onClear={() => setStudentNoteLeadFilter("all")}
+            />
 
             {filteredStudentNotes.length === 0 ? (
               <div className="empty-state">
@@ -7235,25 +7080,23 @@ function App() {
               </button>
             </div>
 
-            <label>
-              Öğrenci Adayı
-              <select
-                value={checklistForm.leadId ?? ""}
-                onChange={(event) =>
-                  setChecklistForm((previous) => ({
-                    ...previous,
-                    leadId: event.target.value ? Number(event.target.value) : null,
-                  }))
-                }
-              >
-                <option value="">Seçili değil</option>
-                {sortedLeads.map((lead) => (
-                  <option key={lead.id} value={lead.id}>
-                    {lead.fullName}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <LeadLookupBar
+              lookup={leadLookups.checklistForm}
+              leads={sortedLeads}
+              teachers={allAssignableTeachers}
+              variant="form"
+              hideClear
+              leadLabel="Öğrenci Adayı"
+              leadValue={checklistForm.leadId != null ? String(checklistForm.leadId) : ""}
+              emptyLeadOption={{ value: "", label: "Seçili değil" }}
+              onLeadChange={(value) =>
+                setChecklistForm((previous) => ({
+                  ...previous,
+                  leadId: value ? Number(value) : null,
+                }))
+              }
+              onLookupChange={(next) => setLeadLookup("checklistForm", next)}
+            />
 
             <label>
               Evrak / İşlem Başlığı
@@ -7302,30 +7145,18 @@ function App() {
                 + Yeni Madde
               </button>
             </div>
-            <div className="filter-row checklist-filter-row">
-              <label>
-                Aday filtresi
-                <select
-                  value={checklistLeadFilter}
-                  onChange={(event) => setChecklistLeadFilter(event.target.value)}
-                  disabled={working}
-                >
-                  <option value="all">Tüm adaylar</option>
-                  {sortedLeads.map((lead) => (
-                    <option key={lead.id} value={String(lead.id)}>
-                      {lead.fullName}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <button
-                type="button"
-                className="secondary"
-                onClick={() => setChecklistLeadFilter("all")}
-              >
-                Filtreyi Temizle
-              </button>
-            </div>
+            <LeadLookupBar
+              lookup={leadLookups.checklist}
+              leads={sortedLeads}
+              teachers={allAssignableTeachers}
+              disabled={working}
+              leadLabel="Aday filtresi"
+              leadValue={checklistLeadFilter}
+              emptyLeadOption={{ value: "all", label: "Tüm adaylar" }}
+              onLeadChange={setChecklistLeadFilter}
+              onLookupChange={(next) => setLeadLookup("checklist", next)}
+              onClear={() => setChecklistLeadFilter("all")}
+            />
             <div className="table-wrap">
               <table>
                 <thead>
@@ -7408,31 +7239,46 @@ function App() {
         </section>
       ) : null}
 
-      {activeTab === "finance" ? (
-        <section className="finance-layout">
-          <div className="content-grid">
+      {isFinancePage(activeTab) ? (
+        <>
+          <FinanceWorkspace
+            page={activeTab}
+            session={session}
+            leads={sortedLeads}
+            teachers={allAssignableTeachers}
+            rates={exchange.rates}
+            rateError={exchange.error}
+            ratesLoading={exchange.loading}
+            onRefreshRates={() => void exchange.refresh()}
+            working={working}
+            setWorking={setWorking}
+            setError={setError}
+            setMessage={setMessage}
+            liveSyncKey={liveSyncKey}
+          />
+          {activeTab === "financeSettings" ? (
+            <section className="content-grid">
             <form className="card form-card" onSubmit={handleScholarshipSubmit}>
               <h2>Burs Kaydı</h2>
 
-              <label>
-                Öğrenci Adayı
-                <select
-                  value={scholarshipForm.leadId ?? ""}
-                  onChange={(event) =>
-                    setScholarshipForm((previous) => ({
-                      ...previous,
-                      leadId: event.target.value ? Number(event.target.value) : null,
-                    }))
-                  }
-                >
-                  <option value="">Seçili değil</option>
-                  {sortedLeads.map((lead) => (
-                    <option key={lead.id} value={lead.id}>
-                      {lead.fullName}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <LeadLookupBar
+                lookup={leadLookups.scholarshipForm}
+                leads={sortedLeads}
+                teachers={allAssignableTeachers}
+                variant="form"
+                hideClear
+                hideTeacher
+                leadLabel="Öğrenci Adayı"
+                leadValue={scholarshipForm.leadId != null ? String(scholarshipForm.leadId) : ""}
+                emptyLeadOption={{ value: "", label: "Seçili değil" }}
+                onLeadChange={(value) =>
+                  setScholarshipForm((previous) => ({
+                    ...previous,
+                    leadId: value ? Number(value) : null,
+                  }))
+                }
+                onLookupChange={(next) => setLeadLookup("scholarshipForm", next)}
+              />
 
               <label>
                 Burs Tipi
@@ -7469,8 +7315,24 @@ function App() {
                 />
               </label>
 
+              <div className="currency-picker" role="group" aria-label="Burs para birimi">
+                {FINANCE_CURRENCIES.map((code) => (
+                  <button
+                    key={code}
+                    type="button"
+                    className={scholarshipForm.currency === code ? "active-filter" : "secondary"}
+                    disabled={working}
+                    onClick={() =>
+                      setScholarshipForm((previous) => ({ ...previous, currency: code }))
+                    }
+                  >
+                    {CURRENCY_SYMBOLS[code]} {CURRENCY_LABELS[code]}
+                  </button>
+                ))}
+              </div>
+
               <label>
-                Burs Tutarı (TL)
+                Burs Tutarı ({CURRENCY_SYMBOLS[scholarshipForm.currency || "TRY"]})
                 <input
                   type="number"
                   min={0}
@@ -7546,7 +7408,13 @@ function App() {
                           <td>{record.leadName || "-"}</td>
                           <td>{getLabel(record.scholarshipType, SCHOLARSHIP_TYPE_LABELS)}</td>
                           <td>%{record.scholarshipPercent}</td>
-                          <td>{record.scholarshipAmount.toLocaleString("tr-TR")} TL</td>
+                          <td>
+                            {formatMoneyWithTry(
+                              record.scholarshipAmount,
+                              record.currency || "TRY",
+                              exchange.rates,
+                            )}
+                          </td>
                           <td>{getLabel(record.status, SCHOLARSHIP_STATUS_LABELS)}</td>
                         </tr>
                       ))
@@ -7555,329 +7423,9 @@ function App() {
                 </table>
               </div>
             </article>
-          </div>
-
-          <section className="content-grid">
-            <form className="card form-card" onSubmit={handlePaymentSubmit}>
-              <h2>Ödeme Planı / Taksit</h2>
-
-              <label>
-                Öğrenci Adayı
-                <select
-                  value={paymentForm.leadId ?? ""}
-                  onChange={(event) =>
-                    setPaymentForm((previous) => ({
-                      ...previous,
-                      leadId: event.target.value ? Number(event.target.value) : null,
-                    }))
-                  }
-                >
-                  <option value="">Seçili değil</option>
-                  {sortedLeads.map((lead) => (
-                    <option key={lead.id} value={lead.id}>
-                      {lead.fullName}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label>
-                Taksit Başlığı
-                <input
-                  required
-                  placeholder="1. Taksit / Kayıt Ücreti"
-                  value={paymentForm.title}
-                  onChange={(event) =>
-                    setPaymentForm((previous) => ({ ...previous, title: event.target.value }))
-                  }
-                />
-              </label>
-
-              <label>
-                Tutar (TL)
-                <input
-                  type="number"
-                  required
-                  min={0}
-                  step={100}
-                  value={paymentForm.amount}
-                  onChange={(event) =>
-                    setPaymentForm((previous) => ({
-                      ...previous,
-                      amount: Number(event.target.value),
-                    }))
-                  }
-                />
-              </label>
-
-              <label>
-                Son Ödeme Tarihi
-                <input
-                  type="date"
-                  value={paymentForm.dueDate ?? ""}
-                  onChange={(event) =>
-                    setPaymentForm((previous) => ({ ...previous, dueDate: event.target.value }))
-                  }
-                />
-              </label>
-
-              <button type="submit" disabled={working}>
-                Taksit Ekle
-              </button>
-            </form>
-
-            <article className="card">
-              <h2>Ödeme Takibi</h2>
-              <div className="finance-summary-grid">
-                <div className="mini-stat">
-                  <span>Planlanan</span>
-                  <strong>{formatCurrency(financeReport.summary.totalPlanned)}</strong>
-                </div>
-                <div className="mini-stat">
-                  <span>Tahsil Edilen</span>
-                  <strong>{formatCurrency(financeReport.summary.totalCollected)}</strong>
-                </div>
-                <div className="mini-stat">
-                  <span>Bekleyen</span>
-                  <strong>{formatCurrency(financeReport.summary.totalPending)}</strong>
-                </div>
-                <div className="mini-stat">
-                  <span>Gecikmiş</span>
-                  <strong>{formatCurrency(financeReport.summary.overdueAmount)}</strong>
-                </div>
-                <div className="mini-stat">
-                  <span>{UPCOMING_DUE_DAYS} Gün İçinde Vade ({financeReport.summary.upcomingCount})</span>
-                  <strong>{formatCurrency(financeReport.summary.upcomingAmount)}</strong>
-                </div>
-              </div>
-
-              <div className="filter-row">
-                <button
-                  type="button"
-                  className={paymentFilter === "all" ? "active-filter" : "secondary"}
-                  onClick={() => setPaymentFilter("all")}
-                >
-                  Tümü ({payments.length})
-                </button>
-                <button
-                  type="button"
-                  className={paymentFilter === "pending" ? "active-filter" : "secondary"}
-                  onClick={() => setPaymentFilter("pending")}
-                >
-                  Bekleyen ({payments.filter((payment) => !payment.isPaid).length})
-                </button>
-                <button
-                  type="button"
-                  className={paymentFilter === "overdue" ? "active-filter" : "secondary"}
-                  onClick={() => setPaymentFilter("overdue")}
-                >
-                  Gecikmiş ({payments.filter((payment) => isPaymentOverdue(payment, todayStart)).length})
-                </button>
-                <button
-                  type="button"
-                  className={paymentFilter === "upcoming" ? "active-filter" : "secondary"}
-                  onClick={() => setPaymentFilter("upcoming")}
-                >
-                  Yaklaşan (
-                  {payments.filter((payment) =>
-                    isPaymentUpcoming(payment, todayStart, UPCOMING_DUE_DAYS),
-                  ).length}
-                  )
-                </button>
-                <button
-                  type="button"
-                  className={paymentFilter === "paid" ? "active-filter" : "secondary"}
-                  onClick={() => setPaymentFilter("paid")}
-                >
-                  Ödendi ({payments.filter((payment) => payment.isPaid).length})
-                </button>
-              </div>
-
-              <div className="action-row finance-report-row">
-                <label>
-                  Finans raporu adayı
-                  <select
-                    value={financeReportLeadId ?? ""}
-                    onChange={(event) =>
-                      setFinanceReportLeadId(event.target.value ? Number(event.target.value) : null)
-                    }
-                    disabled={working}
-                  >
-                    <option value="">Seçili değil</option>
-                    {sortedLeads.map((lead) => (
-                      <option key={lead.id} value={lead.id}>
-                        {lead.fullName}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label>
-                  Rapor modu
-                  <select
-                    value={financeReportMode}
-                    onChange={(event) => setFinanceReportMode(event.target.value as FinanceReportMode)}
-                    disabled={working}
-                  >
-                    <option value="parent">Veliye Uygun</option>
-                    <option value="internal">İç Kullanım Detay</option>
-                  </select>
-                </label>
-                <button
-                  type="button"
-                  className="secondary"
-                  onClick={() => void handleExportFinanceReport()}
-                  disabled={working}
-                >
-                  Finans PDF
-                </button>
-              </div>
-
-              <div className="action-row">
-                <button type="button" className="secondary" onClick={handleExportFilteredPayments}>
-                  Filtreyi CSV Dışa Aktar
-                </button>
-                <button type="button" className="secondary" onClick={handleExportMonthlyReport}>
-                  Aylık Rapor CSV
-                </button>
-              </div>
-
-              <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Aday</th>
-                      <th>Taksit</th>
-                      <th>Tutar</th>
-                      <th>Son Tarih</th>
-                      <th>Durum</th>
-                      <th>İşlem</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredPayments.length === 0 ? (
-                      <tr>
-                        <td colSpan={6}>
-                          {payments.length === 0
-                            ? "Henüz taksit kaydı bulunmuyor."
-                            : "Seçili filtrede uygun taksit yok."}
-                        </td>
-                      </tr>
-                    ) : (
-                      filteredPayments.map((payment) => {
-                        const overdue = isPaymentOverdue(payment, todayStart);
-                        const upcoming = isPaymentUpcoming(payment, todayStart, UPCOMING_DUE_DAYS);
-
-                        return (
-                          <tr
-                            key={payment.id}
-                            className={`${payment.isPaid ? "row-done" : ""} ${
-                              overdue ? "row-overdue" : ""
-                            } ${upcoming ? "row-upcoming" : ""}`}
-                          >
-                          <td>{payment.leadName || "-"}</td>
-                          <td>{payment.title}</td>
-                          <td>{payment.amount.toLocaleString("tr-TR")} TL</td>
-                            <td>
-                              <div className="due-cell">
-                                <span>{formatDate(payment.dueDate)}</span>
-                                {overdue ? <small className="status-chip overdue">Gecikmiş</small> : null}
-                                {upcoming ? (
-                                  <small className="status-chip upcoming">
-                                    {UPCOMING_DUE_DAYS} gün içinde
-                                  </small>
-                                ) : null}
-                              </div>
-                            </td>
-                          <td>
-                            <label className="inline-toggle">
-                              <input
-                                type="checkbox"
-                                checked={payment.isPaid}
-                                onChange={() =>
-                                  void runWithRefresh(() =>
-                                    crmApi.togglePaymentInstallment({
-                                      installmentId: payment.id,
-                                    }),
-                                  )
-                                }
-                                disabled={working}
-                              />
-                                <span>
-                                  {payment.isPaid
-                                    ? `Ödendi (${formatDate(payment.paidAt)})`
-                                    : overdue
-                                      ? "Gecikmiş"
-                                      : upcoming
-                                        ? "Yaklaşan vade"
-                                      : "Bekliyor"}
-                                </span>
-                            </label>
-                          </td>
-                          <td>
-                            <button
-                              type="button"
-                              className="danger"
-                              onClick={() =>
-                                void runWithRefresh(() =>
-                                  crmApi.deletePaymentInstallment({
-                                    installmentId: payment.id,
-                                  }),
-                                )
-                              }
-                              disabled={working}
-                            >
-                              Sil
-                            </button>
-                          </td>
-                          </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </article>
-          </section>
-
-          <article className="card">
-            <div className="card-head">
-              <h2>Aylık Tahsilat Raporu</h2>
-              <button type="button" className="secondary" onClick={handleExportMonthlyReport}>
-                CSV İndir
-              </button>
-            </div>
-            <div className="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Ay</th>
-                    <th>Planlanan</th>
-                    <th>Tahsil Edilen</th>
-                    <th>Bekleyen</th>
-                    <th>Gecikmiş</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {financeReport.monthlyRows.length === 0 ? (
-                    <tr>
-                      <td colSpan={5}>Rapor için ödeme kaydı bulunmuyor.</td>
-                    </tr>
-                  ) : (
-                    financeReport.monthlyRows.map((row) => (
-                      <tr key={row.key}>
-                        <td>{formatMonthKey(row.key)}</td>
-                        <td>{formatCurrency(row.planned)}</td>
-                        <td>{formatCurrency(row.collected)}</td>
-                        <td>{formatCurrency(row.pending)}</td>
-                        <td>{formatCurrency(row.overdue)}</td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </article>
-        </section>
+            </section>
+          ) : null}
+        </>
       ) : null}
 
       {activeTab === "activity" ? (
@@ -7894,6 +7442,18 @@ function App() {
               otomatik olarak burada kayıt altına alınır.
             </p>
             <div className="filter-row activity-filter-row">
+              <LeadLookupBar
+                lookup={leadLookups.activity}
+                leads={sortedLeads}
+                teachers={allAssignableTeachers}
+                disabled={working}
+                hideClear
+                leadLabel="Aday"
+                leadValue={activityLeadFilter}
+                emptyLeadOption={{ value: "all", label: "Tüm adaylar" }}
+                onLeadChange={setActivityLeadFilter}
+                onLookupChange={(next) => setLeadLookup("activity", next)}
+              />
               <label>
                 Şube
                 <select
@@ -7927,25 +7487,12 @@ function App() {
                   ))}
                 </select>
               </label>
-              <label>
-                Aday
-                <select
-                  value={activityLeadFilter}
-                  onChange={(event) => setActivityLeadFilter(event.target.value)}
-                  disabled={working}
-                >
-                  <option value="all">Tüm adaylar</option>
-                  {sortedLeads.map((lead) => (
-                    <option key={lead.id} value={String(lead.id)}>
-                      {lead.fullName}
-                    </option>
-                  ))}
-                </select>
-              </label>
               <button
                 type="button"
-                className="secondary"
+                className="secondary filter-clear-btn"
+                disabled={working}
                 onClick={() => {
+                  setLeadLookup("activity", { ...EMPTY_LEAD_LOOKUP });
                   setActivityBranchFilter("all");
                   setActivityEntityFilter("all");
                   setActivityLeadFilter("all");
@@ -8157,12 +7704,13 @@ function App() {
                 <label>
                   Şifre
                   <input
-                    required
+                    required={!editingUserId}
                     type="password"
                     value={newUserForm.password}
                     onChange={(event) =>
                       setNewUserForm((previous) => ({ ...previous, password: event.target.value }))
                     }
+                    placeholder={editingUserId ? "Değiştirmek için yazın" : ""}
                   />
                 </label>
                 {isBranchManager ? (
@@ -8217,9 +7765,30 @@ function App() {
                   </>
                 )}
               </div>
-              <button type="submit" disabled={working}>
-                Kullanıcı Oluştur
-              </button>
+              <div className="action-row compact">
+                <button type="submit" disabled={working}>
+                  {editingUserId ? "Değişiklikleri Kaydet" : "Kullanıcı Oluştur"}
+                </button>
+                {editingUserId ? (
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => {
+                      setEditingUserId(null);
+                      setNewUserForm({
+                        username: "",
+                        password: "",
+                        displayName: "",
+                        role: "teacher",
+                        branchId: isBranchManager ? session?.branchId ?? null : null,
+                      });
+                    }}
+                    disabled={working}
+                  >
+                    İptal
+                  </button>
+                ) : null}
+              </div>
             </form>
 
             <div className="table-wrap">
@@ -8253,14 +7822,32 @@ function App() {
                           ) : isBranchManager && user.role !== "teacher" ? (
                             <small className="subtext">Yalnızca öğretmen</small>
                           ) : (
-                            <button
-                              type="button"
-                              className="secondary"
-                              onClick={() => void handleToggleUserActive(user)}
-                              disabled={working}
-                            >
-                              {user.isActive ? "Pasifleştir" : "Aktifleştir"}
-                            </button>
+                            <div className="action-row compact inline-action-buttons">
+                              <button
+                                type="button"
+                                className="secondary"
+                                onClick={() => handleStartUserEdit(user)}
+                                disabled={working}
+                              >
+                                Düzenle
+                              </button>
+                              <button
+                                type="button"
+                                className="secondary"
+                                onClick={() => void handleToggleUserActive(user)}
+                                disabled={working}
+                              >
+                                {user.isActive ? "Pasifleştir" : "Aktifleştir"}
+                              </button>
+                              <button
+                                type="button"
+                                className="danger"
+                                onClick={() => void handleDeleteUser(user)}
+                                disabled={working}
+                              >
+                                Sil
+                              </button>
+                            </div>
                           )}
                         </td>
                       </tr>
@@ -8556,6 +8143,16 @@ function App() {
             </div>
           </article>
         </section>
+      ) : null}
+
+      {activeTab === "help" ? (
+        <HelpWorkspace
+          role={session.role}
+          roleLabel={ROLE_LABELS[session.role]}
+          displayName={session.displayName}
+          branchName={session.branchName}
+          onNavigate={(tab) => setActiveTab(tab)}
+        />
       ) : null}
       </div>
 

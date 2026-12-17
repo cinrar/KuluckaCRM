@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld("crmDesktop", {
   openExternal: (url) => ipcRenderer.invoke("desktop:open-external", url),
   saveHtmlPdf: (payload) => ipcRenderer.invoke("desktop:save-html-pdf", payload),
   notify: (payload) => ipcRenderer.invoke("desktop:notify", payload),
+  fetchText: (url) => ipcRenderer.invoke("desktop:fetch-text", url),
   onShortcut: (callback) => {
     const listener = (_event, payload) => {
       callback(payload || {});

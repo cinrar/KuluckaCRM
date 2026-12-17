@@ -62,6 +62,7 @@ interface CrmDesktopBridge {
     title: string;
     body?: string;
   }) => Promise<{ shown: boolean; error?: string }>;
+  fetchText: (url: string) => Promise<{ text: string; url: string }>;
   onShortcut: (
     callback: (payload: { action?: string }) => void,
   ) => () => void;

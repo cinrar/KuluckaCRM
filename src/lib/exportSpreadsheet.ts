@@ -27,6 +27,28 @@ export const downloadWorkbook = (
   XLSX.writeFile(workbook, normalizedName);
 };
 
+const csvEscape = (cell: SpreadsheetCell) => {
+  const text = cell == null ? "" : String(cell);
+  if (/[;"\n\r]/.test(text)) {
+    return `"${text.replace(/"/g, '""')}"`;
+  }
+  return text;
+};
+
+export const downloadCsv = (fileName: string, rows: SpreadsheetCell[][]) => {
+  const body = rows.map((row) => row.map(csvEscape).join(";")).join("\r\n");
+  const blob = new Blob([`\uFEFF${body}`], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  const normalizedName = fileName.toLowerCase().endsWith(".csv") ? fileName : `${fileName}.csv`;
+  link.href = url;
+  link.download = normalizedName;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+};
+
 export const buildSimpleTableHtml = (input: {
   title: string;
   subtitle?: string;

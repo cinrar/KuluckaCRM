@@ -1,0 +1,17 @@
+---
+description: Testing, validation and regression prevention
+globs: ["**/*"]
+alwaysApply: false
+---
+# Testing and quality gates
+
+- Discover the project's actual package scripts and test setup before choosing commands.
+- For TypeScript changes, run the project's typecheck script if available.
+- Run targeted tests first, then relevant broader tests.
+- Run lint and production build when feasible.
+- For UI changes, test loading, empty, error, success, and permission-denied states.
+- For data changes, test valid and invalid inputs, duplicate/retry behavior, and branch isolation.
+- For finance changes, add regression tests for all affected accounting invariants.
+- Do not delete or weaken tests simply to obtain a passing result.
+- If tests are absent, say so and propose the smallest useful test rather than claiming coverage.
+- Report exact commands and outcomes in the completion summary.

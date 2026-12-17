@@ -251,7 +251,7 @@ create trigger on_auth_user_created
 
 -- Seed HQ branch
 insert into public.branches (id, name, city, code)
-values ('00000000-0000-4000-8000-000000000001', 'Merkez', 'İstanbul', 'HQ')
+values ('00000000-0000-4000-8000-000000000001', 'Merkez', 'Antalya', 'HQ')
 on conflict (code) do nothing;
 
 insert into public.app_settings (key, value, branch_id)

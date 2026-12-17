@@ -8,6 +8,7 @@ export const PROGRAMS = [
   "Yurt Disi Egitim Danismanligi",
   "Pearson BTEC HND",
   "Summer Accelerator",
+  "Career Accelerator",
 ];
 
 export const SOURCES = [
@@ -17,12 +18,76 @@ export const SOURCES = [
   "Telefon",
   "Yuz yuze gorusme",
   "Envanter Formu",
+  "Toplu Aktarim",
 ];
 
 export const SCHOLARSHIP_STATUSES = ["Degerlendirme", "Onaylandi", "Reddedildi"] as const;
 export const SCHOLARSHIP_TYPES = ["Basari Bursu", "Ihtiyac Bursu", "Kampanya", "Diger"];
-export const COMMUNICATION_CHANNELS = ["Telefon", "WhatsApp", "E-posta", "Toplanti", "SMS", "Diger"];
+export const COMMUNICATION_CHANNELS = [
+  "Telefon",
+  "Gelen Arama",
+  "Giden Arama",
+  "WhatsApp",
+  "SMS",
+  "E-posta",
+  "Yuz Yuze Gorusme",
+  "Online Gorusme",
+  "Toplanti",
+  "Diger",
+];
 export const COMMUNICATION_DIRECTIONS = ["Giden", "Gelen"] as const;
+export const COMMUNICATION_OUTCOMES = [
+  "Ulasildi",
+  "Ulasilamadi",
+  "Mesgul",
+  "Geri donus yapacak",
+  "Olumlu",
+  "Olumsuz",
+  "Randevu olusturuldu",
+];
+export const COMMUNICATION_NEXT_ACTIONS = [
+  "Tekrar ara",
+  "Randevu",
+  "Evrak iste",
+  "Teklif gonder",
+  "Odeme takibi",
+  "Basvuru takibi",
+  "Geri donus bekleniyor",
+  "Diger",
+];
+export const APPOINTMENT_KINDS = [
+  "Ilk Gorusme",
+  "Danismanlik Gorusmesi",
+  "Universite Gorusmesi",
+  "Vize Gorusmesi",
+  "Evrak Gorusmesi",
+  "Odeme Gorusmesi",
+  "Online Gorusme",
+  "Telefon Gorusmesi",
+  "Diger",
+];
+export const APPOINTMENT_MODES = ["Ofiste", "Online", "Telefon"] as const;
+export const APPOINTMENT_STATUSES = [
+  "planlandi",
+  "onay_bekliyor",
+  "onaylandi",
+  "gorusme_basladi",
+  "tamamlandi",
+  "iptal",
+  "gelmedi",
+  "ertelendi",
+] as const;
+export const APPOINTMENT_OUTCOMES = [
+  "Olumlu",
+  "Takip Gerekli",
+  "Teklif Gonderilecek",
+  "Evrak Bekleniyor",
+  "Odeme Bekleniyor",
+  "Basvuruya Gecildi",
+  "Olumsuz",
+  "Diger",
+];
+export const APPOINTMENT_REMINDER_MINUTES = [15, 30, 60, 1440] as const;
 export const REPORT_LANGUAGE_TONES: InstitutionTone[] = ["Kurumsal", "Samimi", "Resmi"];
 
 export const REQUIRED_DOCUMENT_TEMPLATES: RequiredDocumentTemplate[] = [

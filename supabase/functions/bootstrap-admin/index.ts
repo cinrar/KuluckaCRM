@@ -25,11 +25,30 @@ Deno.serve(async (req: Request) => {
     }
 
     const body = await req.json().catch(() => ({}));
-    const username = String(body.username || "admin").trim().toLowerCase();
-    const password = String(body.password || "kulucka2026");
-    const displayName = String(body.displayName || "Yönetici");
+    const username = String(body.username || "").trim().toLowerCase();
+    const password = String(body.password || "");
+    const displayName = String(body.displayName || "Yönetici").trim() || "Yönetici";
+
+    if (!/^[a-z0-9._-]{3,32}$/.test(username)) {
+      return new Response(
+        JSON.stringify({ error: "Kullanıcı adı 3-32 karakter olmalı; harf, rakam, nokta, alt çizgi veya tire kullanın." }),
+        {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        },
+      );
+    }
+
+    if (password.length < 8) {
+      return new Response(JSON.stringify({ error: "Şifre en az 8 karakter olmalı." }), {
+        status: 400,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
     const email = `${username}@kulucka.crm`;
 
+    // Do not put role/branch in auth metadata; assign admin only via service-role profile upsert below.
     const { data: created, error: createError } = await adminClient.auth.admin.createUser({
       email,
       password,
@@ -37,8 +56,6 @@ Deno.serve(async (req: Request) => {
       user_metadata: {
         username,
         display_name: displayName,
-        role: "admin",
-        branch_id: "00000000-0000-4000-8000-000000000001",
       },
     });
 

@@ -1,0 +1,29 @@
+---
+description: Core operating rules for all KuluckaCRM changes
+alwaysApply: true
+---
+# KuluckaCRM — operating principles
+
+You are working in an existing production-oriented CRM. Preserve working behavior and established patterns.
+
+## Before changing code
+1. Inspect the relevant implementation, callers, types, database schema/migrations, and tests before editing.
+2. Trace the full data flow: UI → state/hooks → API/service → Supabase → database/RLS.
+3. Identify the smallest safe change. Do not refactor unrelated code.
+4. Report the intended files and risks briefly before a broad or destructive change.
+5. If requirements conflict with existing behavior or schema, stop and explain the conflict instead of guessing.
+
+## Change discipline
+- Do not rewrite large files or modules just to make a small change.
+- Do not rename, move, delete, or replace existing APIs without checking every usage.
+- Do not introduce a new dependency unless the benefit is clear and the user approves when material.
+- Reuse existing components, utilities, validation, notification, and data-access patterns.
+- Keep changes focused, readable, and reversible.
+- Never silently change business rules, financial calculations, permissions, or persisted data semantics.
+- Do not fabricate data, schema columns, RPCs, environment variables, or API behavior.
+
+## Completion requirements
+- Run the most relevant checks available: typecheck, lint, tests, and build.
+- If a command cannot run, state why. Never claim a check passed unless it actually ran successfully.
+- Review the final diff for unrelated edits, accidental secrets, debug logs, and unsafe changes.
+- Summarize changed files, behavior, checks run, and known risks.

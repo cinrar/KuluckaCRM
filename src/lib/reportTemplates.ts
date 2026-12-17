@@ -9,6 +9,8 @@ import type {
   ScholarshipRecord,
   Task,
 } from "../types/crm";
+import { formatMoney, formatMoneyWithTry, toTry, type ExchangeRates } from "./money";
+import { EMPTY_EXCHANGE_RATES } from "./exchangeRates";
 
 /** Tüm PDF’lerde varsayılan ortak giriş metni (Ayarlar’dan değiştirilmedikçe). */
 export const DEFAULT_REPORT_INTRO_TEMPLATE =
@@ -47,6 +49,7 @@ const PROGRAM_LABELS: Record<string, string> = {
   "Yurt Disi Egitim Danismanligi": "Yurt Dışı Eğitim Danışmanlığı",
   "Pearson BTEC HND": "Pearson BTEC HND",
   "Summer Accelerator": "Summer Accelerator",
+  "Career Accelerator": "CA (Career Accelerator)",
 };
 
 const SCHOLARSHIP_STATUS_LABELS: Record<string, string> = {
@@ -80,13 +83,12 @@ export const formatReportDate = (value: unknown) => {
   });
 };
 
-export const formatReportCurrency = (value: unknown) => {
+export const formatReportCurrency = (value: unknown, currency: "TRY" | "USD" | "EUR" | "GBP" = "TRY") => {
   const normalized = Number(value);
   if (!Number.isFinite(normalized)) {
-    return "0 TL";
+    return formatMoney(0, currency);
   }
-
-  return `${normalized.toLocaleString("tr-TR")} TL`;
+  return formatMoney(normalized, currency);
 };
 
 export const formatReportPercent = (value: unknown) => {
@@ -335,14 +337,18 @@ export const buildFinanceReportHtml = (input: {
   payments: PaymentInstallment[];
   branding: ReportSettings;
   mode?: FinanceReportMode;
+  rates?: ExchangeRates;
 }) => {
   const { lead, scholarship, payments, branding, mode = "parent" } = input;
+  const rates = input.rates || EMPTY_EXCHANGE_RATES;
   const parentTerm = branding.parentTerm || "Veli";
   const isInternal = mode === "internal";
   const title = isInternal ? "Finans Özeti (İç Kullanım)" : "Finans Özeti";
 
-  const totalPlanned = payments.reduce((sum, item) => sum + item.amount, 0);
-  const totalPaid = payments.filter((item) => item.isPaid).reduce((sum, item) => sum + item.amount, 0);
+  const totalPlanned = payments.reduce((sum, item) => sum + toTry(item.amount, item.currency, rates), 0);
+  const totalPaid = payments
+    .filter((item) => item.isPaid)
+    .reduce((sum, item) => sum + toTry(item.amount, item.currency, rates), 0);
   const totalPending = totalPlanned - totalPaid;
   const overdueAmount = payments
     .filter((item) => {
@@ -350,7 +356,7 @@ export const buildFinanceReportHtml = (input: {
       const due = new Date(item.dueDate).getTime();
       return !Number.isNaN(due) && due < Date.now();
     })
-    .reduce((sum, item) => sum + item.amount, 0);
+    .reduce((sum, item) => sum + toTry(item.amount, item.currency, rates), 0);
 
   const scholarshipBlock = scholarship
     ? `
@@ -359,7 +365,9 @@ export const buildFinanceReportHtml = (input: {
       )}</p>
       <p><strong>Burs Tipi:</strong> ${escapeHtml(scholarship.scholarshipType)}</p>
       <p><strong>Burs Oranı:</strong> %${escapeHtml(scholarship.scholarshipPercent)}</p>
-      <p><strong>Burs Tutarı:</strong> ${escapeHtml(formatReportCurrency(scholarship.scholarshipAmount))}</p>
+      <p><strong>Burs Tutarı:</strong> ${escapeHtml(
+        formatMoneyWithTry(scholarship.scholarshipAmount, scholarship.currency || "TRY", rates),
+      )}</p>
       ${
         isInternal && scholarship.notes
           ? `<p><strong>Burs Notu:</strong> ${escapeHtml(scholarship.notes)}</p>`
@@ -374,7 +382,7 @@ export const buildFinanceReportHtml = (input: {
       return `
         <tr>
           <td>${escapeHtml(payment.title)}</td>
-          <td>${escapeHtml(formatReportCurrency(payment.amount))}</td>
+          <td>${escapeHtml(formatMoneyWithTry(payment.amount, payment.currency, rates))}</td>
           <td>${escapeHtml(formatReportDate(payment.dueDate))}</td>
           <td>${escapeHtml(status)}</td>
           <td>${escapeHtml(formatReportDate(payment.paidAt))}</td>
@@ -448,8 +456,13 @@ export const buildFinanceReportHtml = (input: {
 export const buildManagerSummaryReportHtml = (input: {
   stats: DashboardStats;
   branding: ReportSettings;
+  comms?: {
+    communications: number;
+    appointments: number;
+    overdueFollowUps: number;
+  };
 }) => {
-  const { stats, branding } = input;
+  const { stats, branding, comms } = input;
 
   const conversionRows = (stats.pipelineConversions ?? [])
     .map(
@@ -534,6 +547,9 @@ export const buildManagerSummaryReportHtml = (input: {
         <div class="stat"><span>Gecikmiş Taksit</span><strong>${escapeHtml(
           stats.overduePayments ?? 0,
         )}</strong></div>
+        <div class="stat"><span>İletişim kaydı</span><strong>${escapeHtml(comms?.communications ?? 0)}</strong></div>
+        <div class="stat"><span>Randevu</span><strong>${escapeHtml(comms?.appointments ?? 0)}</strong></div>
+        <div class="stat"><span>Geciken takip</span><strong>${escapeHtml(comms?.overdueFollowUps ?? 0)}</strong></div>
       </div>
     </section>
 

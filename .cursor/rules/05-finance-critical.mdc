@@ -1,0 +1,21 @@
+---
+description: Extra safeguards for finance, payments, balances, FX and audit features
+globs: ["src/**/*", "supabase/**/*", "**/*.sql"]
+alwaysApply: false
+---
+# Finance is high-risk code
+
+Owner-provided context (verify against the current repository before changing): finance write source is in the `finance_*` model; supported currencies include TRY, USD, EUR and GBP; `finance_money` has used numeric(14,2), `finance_fx` numeric(18,8); legacy `payment_installments` is read-only; opening balances use `opening_balance` and `opening_balance_at`; FIFO allocation, idempotency, overpayment rejection, and audit logging are important existing behaviors.
+
+Rules:
+- First trace the current canonical write path. Do not write to legacy/read-only tables.
+- Never duplicate or reimplement money/FX logic in UI components.
+- Use decimal-safe arithmetic and preserve database precision. Do not use binary floating-point for authoritative monetary calculations.
+- Never silently round, truncate, reinterpret currency, or apply an exchange rate in the wrong direction.
+- Preserve FIFO allocation, idempotency, overpayment rejection, opening-balance date semantics, and audit behavior where present.
+- Make payment operations atomic where the existing architecture supports it; guard against retries and double submission.
+- Every financially meaningful mutation must preserve the established audit trail.
+- Respect currency on every amount. Never add amounts in different currencies without an explicit conversion rule.
+- Consider timezone and business-day boundaries (project context uses Istanbul day semantics); verify implementation before changing date logic.
+- Add or update tests for exact amounts, rounding boundaries, overpayment, duplicate requests, FIFO order, currency conversion, and permissions.
+- Do not modify historical financial records or run backfills without explicit approval and a documented rollback plan.

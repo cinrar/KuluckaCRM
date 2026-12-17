@@ -1,11 +1,13 @@
 import type {
+  Appointment,
+  CalendarEntry,
   ChecklistItem,
   CommunicationLog,
   PaymentInstallment,
   Task,
 } from "../types/crm";
 
-export type CalendarEventKind = "task" | "checklist" | "payment" | "communication";
+export type CalendarEventKind = "task" | "checklist" | "payment" | "communication" | "note" | "appointment";
 
 export interface CalendarEvent {
   id: string;
@@ -39,11 +41,17 @@ export const todayDateKey = (reference = new Date()) => {
   return `${year}-${month}-${day}`;
 };
 
+export const DATE_INPUT_MIN = "1990-01-01";
+
+const ACTIVE_APPOINTMENT = new Set(["planlandi", "onay_bekliyor", "onaylandi", "gorusme_basladi"]);
+
 export const buildCalendarEvents = (input: {
   tasks: Task[];
   checklistItems: ChecklistItem[];
   payments: PaymentInstallment[];
   communications: CommunicationLog[];
+  calendarEntries?: CalendarEntry[];
+  appointments?: Appointment[];
   includePayments?: boolean;
 }): CalendarEvent[] => {
   const includePayments = input.includePayments !== false;
@@ -128,6 +136,43 @@ export const buildCalendarEvents = (input: {
     });
   }
 
+  for (const appointment of input.appointments || []) {
+    if (!ACTIVE_APPOINTMENT.has(appointment.status)) {
+      continue;
+    }
+    const dateKey = toDateKey(appointment.startsAt);
+    if (!dateKey) {
+      continue;
+    }
+    events.push({
+      id: `appointment-${appointment.id}`,
+      kind: "appointment",
+      entityId: appointment.id,
+      dateKey,
+      title: appointment.leadName || appointment.kind || "Randevu",
+      leadId: appointment.leadId,
+      leadName: appointment.leadName || "",
+      subtitle: `${appointment.kind} • ${appointment.ownerName || "Sorumlu yok"}`,
+    });
+  }
+
+  for (const entry of input.calendarEntries || []) {
+    const dateKey = toDateKey(entry.eventDate);
+    if (!dateKey) {
+      continue;
+    }
+    events.push({
+      id: `note-${entry.id}`,
+      kind: "note",
+      entityId: entry.id,
+      dateKey,
+      title: entry.title,
+      leadId: entry.leadId,
+      leadName: entry.leadName || "",
+      subtitle: entry.body ? entry.body.slice(0, 80) : undefined,
+    });
+  }
+
   return events.sort((a, b) => {
     const byDate = a.dateKey.localeCompare(b.dateKey);
     if (byDate !== 0) {
@@ -171,6 +216,8 @@ export const CALENDAR_KIND_LABELS: Record<CalendarEventKind, string> = {
   checklist: "Checklist",
   payment: "Ödeme",
   communication: "İletişim",
+  note: "Kayıt",
+  appointment: "Randevu",
 };
 
 const REMINDER_STORAGE_KEY = "kulucka.calendar.notifiedKeys";

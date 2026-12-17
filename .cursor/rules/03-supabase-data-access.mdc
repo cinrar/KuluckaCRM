@@ -1,0 +1,19 @@
+---
+description: Supabase database, Auth, Storage, migrations and RLS safety
+globs: ["src/**/*", "supabase/**/*", "**/*.sql"]
+alwaysApply: false
+---
+# Supabase and data access
+
+- Inspect the live project schema representation available in migrations/types before writing queries.
+- Never assume a column, table, view, RPC, enum, or relationship exists.
+- Follow existing Supabase client and API/service abstractions; do not scatter direct database calls through UI components.
+- Treat RLS as a required security boundary, not a UI convenience.
+- Any new table or access path must include an explicit authorization/RLS review and appropriate policies.
+- Never use a service-role key or secret in renderer/client code.
+- Do not weaken, bypass, or disable RLS to make a feature work.
+- Validate user-controlled input at the appropriate boundary.
+- Handle Supabase errors explicitly; do not convert failures into fake success or empty data without a deliberate product rule.
+- For writes, consider duplicate submission, retries, idempotency, transaction boundaries, and partial failure.
+- For schema changes, create a migration consistent with repository conventions; do not make undocumented manual database changes.
+- Do not run destructive SQL, reset production data, or alter production policies without explicit user approval.
