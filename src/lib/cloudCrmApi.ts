@@ -1304,11 +1304,10 @@ export const createBranch = async (payload: CreateBranchInput): Promise<Bootstra
 export const createLead = async (payload: CreateLeadInput): Promise<BootstrapPayload> => {
   const session = await requireSession();
   const branchId = await resolveBranchId(payload.branchId);
-  const assignedTeacherIds = await resolveAssignedTeacherIds(
-    branchId,
-    payload.assignedTeacherIds,
-    session.role === "teacher" ? session.userId : payload.assignedTeacherId,
-  );
+  const assignedTeacherIds =
+    session.role === "teacher"
+      ? [await resolveAssignedTeacherId(branchId, session.userId)].filter((id): id is string => Boolean(id))
+      : await resolveAssignedTeacherIds(branchId, payload.assignedTeacherIds, payload.assignedTeacherId);
   const assignedTeacherId = assignedTeacherIds[0] ?? null;
 
   const { data, error } = await supabase
@@ -1379,18 +1378,17 @@ export const updateLead = async (payload: UpdateLeadInput): Promise<BootstrapPay
   const branchId = await resolveBranchId(
     isHqAdmin(session.role) ? payload.branchId || previousBranchId : previousBranchId,
   );
-  const assignedTeacherIds = await resolveAssignedTeacherIds(
-    branchId,
-    payload.assignedTeacherIds,
-    payload.assignedTeacherId,
-  );
+  const teacherCanReassign = session.role !== "teacher";
+  const assignedTeacherIds = teacherCanReassign
+    ? await resolveAssignedTeacherIds(branchId, payload.assignedTeacherIds, payload.assignedTeacherId)
+    : [];
   const assignedTeacherId = assignedTeacherIds[0] ?? null;
 
   const { error } = await supabase
     .from("leads")
     .update({
       branch_id: branchId,
-      assigned_teacher_id: assignedTeacherId,
+      ...(teacherCanReassign ? { assigned_teacher_id: assignedTeacherId } : {}),
       full_name: payload.fullName.trim(),
       phone: payload.phone.trim(),
       email: payload.email || "",
@@ -1405,7 +1403,9 @@ export const updateLead = async (payload: UpdateLeadInput): Promise<BootstrapPay
     })
     .eq("id", payload.leadId);
   if (error) throw new Error(error.message);
-  await replaceLeadTeachers(payload.leadId, assignedTeacherIds);
+  if (teacherCanReassign) {
+    await replaceLeadTeachers(payload.leadId, assignedTeacherIds);
+  }
 
   if (previousBranchId && previousBranchId !== branchId) {
     await syncLeadBranchRecords(payload.leadId, branchId);
@@ -1604,7 +1604,12 @@ export const createTask = async (payload: CreateTaskInput): Promise<BootstrapPay
     lead_id: payload.leadId ?? null,
   });
   if (error) throw new Error(error.message);
-  if (payload.leadId && payload.assignedTeacherIds && payload.assignedTeacherIds.length > 0) {
+  if (
+    canManageBranchOps(session.role) &&
+    payload.leadId &&
+    payload.assignedTeacherIds &&
+    payload.assignedTeacherIds.length > 0
+  ) {
     const { data: lead } = await supabase.from("leads").select("branch_id").eq("id", payload.leadId).single();
     const teacherIds = await resolveAssignedTeacherIds(
       String(lead?.branch_id || branchId),
