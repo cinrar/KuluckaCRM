@@ -28,7 +28,8 @@ import {
   DEFAULT_REPORT_SETTINGS,
   resolveReportLogoDataUrl,
 } from "./reportTemplates";
-import { normalizeCurrency } from "./money";
+import { addDaysToDateKey, istanbulDateKey, istanbulMonthKey, toDateKey } from "./calendarEvents";
+import { normalizeCurrency, toTry } from "./money";
 import { EMPTY_EXCHANGE_RATES, fetchExchangeRates } from "./exchangeRates";
 import { asMoneyNumber, financeApi } from "../features/finance/financeApi";
 import type {
@@ -291,18 +292,12 @@ const LEGACY_PAYMENT_WRITE_CLOSED =
   "Eski ödeme tablosuna yazma kapatıldı. Satış, taksit ve tahsilat için Finans ekranlarını kullanın.";
 
 const syncLeadBranchRecords = async (leadId: number, branchId: string) => {
-  const tables = [
-    "tasks",
-    "application_checklist_items",
-    "scholarships",
-    "document_attachments",
-    "student_notes",
-    "communication_logs",
-  ] as const;
-
-  for (const table of tables) {
-    const { error } = await supabase.from(table).update({ branch_id: branchId }).eq("lead_id", leadId);
-    if (error) throw new Error(error.message);
+  const { error } = await supabase.rpc("move_lead_to_branch", {
+    p_lead_id: leadId,
+    p_branch_id: branchId,
+  });
+  if (error) {
+    throw new Error(error.message);
   }
 };
 
@@ -445,47 +440,31 @@ const computeStats = (
     };
   });
 
-  const now = Date.now();
-  const sevenDaysAgo = now - 7 * 24 * 60 * 60 * 1000;
+  const todayKey = istanbulDateKey();
+  const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
   const overduePayments = payments.filter((payment) => {
     if (payment.isPaid || !payment.dueDate) return false;
-    const due = new Date(payment.dueDate).getTime();
-    return !Number.isNaN(due) && due < now;
+    const due = toDateKey(payment.dueDate);
+    return Boolean(due && due < todayKey);
   }).length;
 
+  const [todayYear, todayMonth] = todayKey.split("-").map(Number);
   const monthKeys: string[] = [];
-  const cursor = new Date();
-  cursor.setDate(1);
-  cursor.setHours(0, 0, 0, 0);
   for (let index = 11; index >= 0; index -= 1) {
-    const point = new Date(cursor.getFullYear(), cursor.getMonth() - index, 1);
-    const key = `${point.getFullYear()}-${String(point.getMonth() + 1).padStart(2, "0")}`;
-    monthKeys.push(key);
+    const point = new Date(Date.UTC(todayYear, todayMonth - 1 - index, 1));
+    monthKeys.push(point.toISOString().slice(0, 7));
   }
 
   const monthlyTrends = monthKeys.map((monthKey) => {
-    const [yearText, monthText] = monthKey.split("-");
-    const year = Number(yearText);
-    const month = Number(monthText);
-    const start = new Date(year, month - 1, 1).getTime();
-    const end = new Date(year, month, 1).getTime();
-
     const placementCount = activeLeads.filter((lead) => {
       if (lead.stage !== "Basvur ve Yerles") {
         return false;
       }
-      const stamp = new Date(lead.updatedAt || lead.createdAt).getTime();
-      return !Number.isNaN(stamp) && stamp >= start && stamp < end;
+      return istanbulMonthKey(lead.updatedAt || lead.createdAt) === monthKey;
     }).length;
 
     const collectionAmount = payments
-      .filter((payment) => {
-        if (!payment.isPaid) {
-          return false;
-        }
-        const stamp = new Date(payment.paidAt || payment.dueDate || "").getTime();
-        return !Number.isNaN(stamp) && stamp >= start && stamp < end;
-      })
+      .filter((payment) => payment.isPaid && istanbulMonthKey(payment.paidAt || payment.dueDate || "") === monthKey)
       .reduce((sum, payment) => sum + payment.amount, 0);
 
     return {
@@ -615,6 +594,26 @@ const readDesktopFile = async (filePath: string) => {
   return window.crmDesktop.readFile(filePath);
 };
 
+const fetchAllRows = async <T,>(
+  makeQuery: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>,
+): Promise<T[]> => {
+  const pageSize = 1000;
+  const rows: T[] = [];
+  for (let page = 0; page < 200; page += 1) {
+    const from = page * pageSize;
+    const result = await makeQuery(from, from + pageSize - 1);
+    if (result.error) {
+      throw new Error(result.error.message);
+    }
+    const batch = result.data ?? [];
+    rows.push(...batch);
+    if (batch.length < pageSize) {
+      return rows;
+    }
+  }
+  throw new Error("Kayıt sayısı tek seferde alınamayacak kadar büyük.");
+};
+
 const mapOpenInstallmentToPayment = (row: Record<string, unknown>): PaymentInstallment => {
   const leadRel = row.leads as { full_name?: string } | Array<{ full_name?: string }> | null;
   const leadName = Array.isArray(leadRel)
@@ -652,28 +651,30 @@ const loadOpenFinancePayments = async (
 
   const yearAgo = new Date();
   yearAgo.setFullYear(yearAgo.getFullYear() - 1);
-  const [deadlinesResult, postedResult] = await Promise.all([
-    supabase
-      .from("finance_installment_balances")
-      .select("id, lead_id, branch_id, title, remaining_amount, currency, due_date, leads(full_name)")
-      .gt("remaining_amount", 0)
-      .order("due_date", { ascending: true, nullsFirst: false })
-      .limit(500),
-    supabase
-      .from("finance_payments")
-      .select("id, lead_id, branch_id, amount, currency, paid_at")
-      .eq("status", "posted")
-      .gte("paid_at", yearAgo.toISOString())
-      .limit(2000),
+  const [deadlineRows, postedRows] = await Promise.all([
+    fetchAllRows<any>((from, to) =>
+      supabase
+        .from("finance_installment_balances")
+        .select("id, lead_id, branch_id, title, remaining_amount, currency, due_date, leads(full_name)")
+        .gt("remaining_amount", 0)
+        .order("due_date", { ascending: true, nullsFirst: false })
+        .range(from, to),
+    ),
+    fetchAllRows<any>((from, to) =>
+      supabase
+        .from("finance_payments")
+        .select("id, lead_id, branch_id, amount, currency, paid_at, finance_sales!inner(is_deleted)")
+        .eq("status", "posted")
+        .eq("finance_sales.is_deleted", false)
+        .gte("paid_at", yearAgo.toISOString())
+        .order("paid_at", { ascending: false })
+        .range(from, to),
+    ),
   ]);
-  if (deadlinesResult.error) throw new Error(deadlinesResult.error.message);
-  if (postedResult.error) throw new Error(postedResult.error.message);
 
   return {
-    payments: (deadlinesResult.data || []).map((row) =>
-      mapOpenInstallmentToPayment(row as Record<string, unknown>),
-    ),
-    collectionRows: (postedResult.data || []).map((row) => {
+    payments: deadlineRows.map((row) => mapOpenInstallmentToPayment(row)),
+    collectionRows: postedRows.map((row) => {
       const paidAt = String(row.paid_at || "");
       return {
         id: Number(row.id),
@@ -697,96 +698,99 @@ export const getBootstrap = async (): Promise<BootstrapPayload> => {
   const reportSettings = await getReportSettings();
 
   const [
-    leadsResult,
-    tasksResult,
-    checklistResult,
-    scholarshipsResult,
-    documentsResult,
-    notesResult,
-    noteAttachmentsResult,
-    communicationsResult,
-    calendarResult,
-    appointmentsResult,
-    leadTeachersResult,
+    leadRows,
+    taskRows,
+    checklistRows,
+    scholarshipRows,
+    documentRows,
+    noteRows,
+    noteAttachmentRows,
+    communicationRows,
+    calendarRows,
+    appointmentRows,
+    leadTeacherRows,
     activityResult,
-    profilesResult,
-    branchesResult,
+    profileRows,
+    branchRows,
   ] = await Promise.all([
-    supabase
-      .from("leads")
-      .select("*, assigned_teacher:profiles!assigned_teacher_id(display_name)")
-      .order("id", { ascending: false }),
-    supabase.from("tasks").select("*, leads(full_name)").order("id", { ascending: false }),
-    supabase
-      .from("application_checklist_items")
-      .select("*, leads(full_name)")
-      .order("id", { ascending: false }),
-    supabase.from("scholarships").select("*, leads(full_name)").order("id", { ascending: false }),
-    supabase
-      .from("document_attachments")
-      .select("*, leads(full_name), application_checklist_items(title)")
-      .order("id", { ascending: false }),
-    supabase.from("student_notes").select("*, leads(full_name)").order("updated_at", { ascending: false }),
-    supabase
-      .from("student_note_attachments")
-      .select("*, student_notes(title, author_name, lead_id, leads(full_name))")
-      .order("id", { ascending: false }),
-    supabase
-      .from("communication_logs")
-      .select("*, leads(full_name)")
-      .order("happened_at", { ascending: false }),
-    supabase
-      .from("calendar_entries")
-      .select("*, leads(full_name)")
-      .order("event_date", { ascending: false }),
-    supabase
-      .from("appointments")
-      .select("*, leads(full_name, phone), owner:profiles!owner_id(display_name)")
-      .order("starts_at", { ascending: true }),
-    supabase
-      .from("lead_teachers")
-      .select("lead_id, teacher_id, profiles!teacher_id(display_name)"),
+    fetchAllRows<any>((from, to) =>
+      supabase
+        .from("leads")
+        .select("*, assigned_teacher:profiles!assigned_teacher_id(display_name)")
+        .order("id", { ascending: false })
+        .range(from, to),
+    ),
+    fetchAllRows<any>((from, to) =>
+      supabase.from("tasks").select("*, leads(full_name)").order("id", { ascending: false }).range(from, to),
+    ),
+    fetchAllRows<any>((from, to) =>
+      supabase
+        .from("application_checklist_items")
+        .select("*, leads(full_name)")
+        .order("id", { ascending: false })
+        .range(from, to),
+    ),
+    fetchAllRows<any>((from, to) =>
+      supabase.from("scholarships").select("*, leads(full_name)").order("id", { ascending: false }).range(from, to),
+    ),
+    fetchAllRows<any>((from, to) =>
+      supabase
+        .from("document_attachments")
+        .select("*, leads(full_name), application_checklist_items(title)")
+        .order("id", { ascending: false })
+        .range(from, to),
+    ),
+    fetchAllRows<any>((from, to) =>
+      supabase.from("student_notes").select("*, leads(full_name)").order("updated_at", { ascending: false }).range(from, to),
+    ),
+    fetchAllRows<any>((from, to) =>
+      supabase
+        .from("student_note_attachments")
+        .select("*, student_notes(title, author_name, lead_id, leads(full_name))")
+        .order("id", { ascending: false })
+        .range(from, to),
+    ),
+    fetchAllRows<any>((from, to) =>
+      supabase.from("communication_logs").select("*, leads(full_name)").order("happened_at", { ascending: false }).range(from, to),
+    ),
+    fetchAllRows<any>((from, to) =>
+      supabase.from("calendar_entries").select("*, leads(full_name)").order("event_date", { ascending: false }).range(from, to),
+    ),
+    fetchAllRows<any>((from, to) =>
+      supabase
+        .from("appointments")
+        .select("*, leads(full_name, phone), owner:profiles!owner_id(display_name)")
+        .order("starts_at", { ascending: true })
+        .range(from, to),
+    ),
+    fetchAllRows<any>((from, to) =>
+      supabase.from("lead_teachers").select("lead_id, teacher_id, profiles!teacher_id(display_name)").range(from, to),
+    ),
     supabase
       .from("activity_logs")
       .select("*, branches(name)")
       .order("created_at", { ascending: false })
       .limit(500),
-    session.role === "admin"
-      ? supabase.from("profiles").select("*, branches(name)").order("created_at", { ascending: true })
-      : session.branchId
-        ? supabase
-            .from("profiles")
-            .select("*, branches(name)")
-            .eq("branch_id", session.branchId)
-            .order("created_at", { ascending: true })
-        : Promise.resolve({ data: [], error: null }),
-    supabase.from("branches").select("*").order("name", { ascending: true }),
+    fetchAllRows<any>((from, to) => {
+      const query = supabase.from("profiles").select("*, branches(name)").order("created_at", { ascending: true });
+      return session.role === "admin"
+        ? query.range(from, to)
+        : session.branchId
+          ? query.eq("branch_id", session.branchId).range(from, to)
+          : Promise.resolve({ data: [], error: null });
+    }),
+    fetchAllRows<any>((from, to) =>
+      supabase.from("branches").select("*").order("name", { ascending: true }).range(from, to),
+    ),
   ]);
 
-  for (const result of [
-    leadsResult,
-    tasksResult,
-    checklistResult,
-    scholarshipsResult,
-    documentsResult,
-    notesResult,
-    noteAttachmentsResult,
-    communicationsResult,
-    calendarResult,
-    appointmentsResult,
-    leadTeachersResult,
-    activityResult,
-    profilesResult,
-    branchesResult,
-  ]) {
-    if (result.error) {
-      throw new Error(result.error.message);
-    }
+  if (activityResult.error) {
+    throw new Error(activityResult.error.message);
   }
 
-  const allLeads = (leadsResult.data || []).map((row) => mapLead(row as Record<string, unknown>));
+  const allLeads = leadRows.map((row) => mapLead(row));
   const teachersByLead = new Map<number, { ids: string[]; names: string[] }>();
-  for (const row of leadTeachersResult.data || []) {
+  for (const row of leadTeacherRows) {
     const leadId = Number(row.lead_id);
     const teacherId = String(row.teacher_id || "");
     const teacherName =
@@ -813,7 +817,7 @@ export const getBootstrap = async (): Promise<BootstrapPayload> => {
   const leads = allLeads.filter((lead) => !lead.isDeleted);
   const deletedLeads = allLeads.filter((lead) => lead.isDeleted);
 
-  const tasks = (tasksResult.data || []).map((row) => ({
+  const tasks = taskRows.map((row) => ({
     id: Number(row.id),
     title: row.title,
     body: row.body || "",
@@ -826,7 +830,7 @@ export const getBootstrap = async (): Promise<BootstrapPayload> => {
     createdAt: row.created_at,
   }));
 
-  const checklistItems = (checklistResult.data || []).map((row) => ({
+  const checklistItems = checklistRows.map((row) => ({
     id: Number(row.id),
     leadId: Number(row.lead_id),
     leadName: (row.leads as { full_name?: string } | null)?.full_name || "",
@@ -836,7 +840,7 @@ export const getBootstrap = async (): Promise<BootstrapPayload> => {
     createdAt: row.created_at,
   }));
 
-  const scholarships = (scholarshipsResult.data || []).map((row) => ({
+  const scholarships = scholarshipRows.map((row) => ({
     id: Number(row.id),
     leadId: Number(row.lead_id),
     leadName: (row.leads as { full_name?: string } | null)?.full_name || "",
@@ -852,7 +856,7 @@ export const getBootstrap = async (): Promise<BootstrapPayload> => {
 
   const { payments, collectionRows: collectionPayments } = await loadOpenFinancePayments(session);
 
-  const documents = (documentsResult.data || []).map((row) => {
+  const documents = documentRows.map((row) => {
     const ext = getExtension(row.original_name);
     return {
       id: Number(row.id),
@@ -873,12 +877,12 @@ export const getBootstrap = async (): Promise<BootstrapPayload> => {
   });
 
   const noteAttachmentCount = new Map<number, number>();
-  for (const row of noteAttachmentsResult.data || []) {
+  for (const row of noteAttachmentRows) {
     const noteId = Number(row.note_id);
     noteAttachmentCount.set(noteId, (noteAttachmentCount.get(noteId) || 0) + 1);
   }
 
-  const studentNotes = (notesResult.data || []).map((row) => ({
+  const studentNotes = noteRows.map((row) => ({
     id: Number(row.id),
     leadId: Number(row.lead_id),
     leadName: (row.leads as { full_name?: string } | null)?.full_name || "",
@@ -891,7 +895,7 @@ export const getBootstrap = async (): Promise<BootstrapPayload> => {
     updatedAt: row.updated_at,
   }));
 
-  const studentNoteAttachments = (noteAttachmentsResult.data || []).map((row) => {
+  const studentNoteAttachments = noteAttachmentRows.map((row) => {
     const note = row.student_notes as {
       title?: string;
       author_name?: string;
@@ -916,7 +920,7 @@ export const getBootstrap = async (): Promise<BootstrapPayload> => {
     };
   });
 
-  const communications = (communicationsResult.data || []).map((row) => ({
+  const communications = communicationRows.map((row) => ({
     id: Number(row.id),
     leadId: Number(row.lead_id),
     leadName: (row.leads as { full_name?: string } | null)?.full_name || "",
@@ -934,7 +938,7 @@ export const getBootstrap = async (): Promise<BootstrapPayload> => {
     createdAt: row.created_at,
   }));
 
-  const calendarEntries: CalendarEntry[] = (calendarResult.data || []).map((row) => ({
+  const calendarEntries: CalendarEntry[] = calendarRows.map((row) => ({
     id: Number(row.id),
     eventDate: String(row.event_date || "").slice(0, 10),
     title: String(row.title || ""),
@@ -954,7 +958,7 @@ export const getBootstrap = async (): Promise<BootstrapPayload> => {
     return String((value as { display_name?: string }).display_name || "");
   };
 
-  const appointments: Appointment[] = (appointmentsResult.data || []).map((row) => {
+  const appointments: Appointment[] = appointmentRows.map((row) => {
     const lead = row.leads as { full_name?: string; phone?: string } | null;
     return {
       id: Number(row.id),
@@ -993,7 +997,7 @@ export const getBootstrap = async (): Promise<BootstrapPayload> => {
     createdAt: row.created_at,
   }));
 
-  const users: CrmUser[] = (profilesResult.data || []).map((row) => ({
+  const users: CrmUser[] = profileRows.map((row) => ({
     id: row.id,
     username: row.username,
     displayName: row.display_name,
@@ -1004,7 +1008,7 @@ export const getBootstrap = async (): Promise<BootstrapPayload> => {
     createdAt: row.created_at,
   }));
 
-  const allBranches: Branch[] = (branchesResult.data || []).map((row) => ({
+  const allBranches: Branch[] = branchRows.map((row) => ({
     id: row.id,
     name: row.name,
     city: row.city || "",
@@ -1455,7 +1459,7 @@ export const mergeDuplicateLeads = async (
   if (!canManageBranchOps(session.role)) throw new Error("Bu işlem yalnızca yöneticiler içindir.");
 
   for (const sourceId of payload.sourceLeadIds) {
-    await supabase
+    const { error } = await supabase
       .from("leads")
       .update({
         is_deleted: true,
@@ -1463,6 +1467,9 @@ export const mergeDuplicateLeads = async (
         merged_into_lead_id: payload.targetLeadId,
       })
       .eq("id", sourceId);
+    if (error) {
+      throw new Error(error.message);
+    }
   }
 
   return getBootstrap();
@@ -1864,8 +1871,8 @@ export const postponeReminderItem = async (
     if (Number.isNaN(base.getTime())) {
       base.setTime(Date.now());
     }
-    base.setDate(base.getDate() + days);
-    return base.toISOString().slice(0, 10);
+    const key = toDateKey(current) || istanbulDateKey(base);
+    return addDaysToDateKey(key, days);
   };
 
   if (payload.reminderType === "payment") {
@@ -2319,7 +2326,7 @@ export const exportParentReport = async (payload: LeadIdInput) => {
   });
 
   const safeLeadName = safeFilePart(lead.fullName, `aday-${lead.id}`);
-  const defaultFileName = `veli-raporu-${safeLeadName}-${new Date().toISOString().slice(0, 10)}.pdf`;
+  const defaultFileName = `veli-raporu-${safeLeadName}-${istanbulDateKey()}.pdf`;
   const result = await saveReportPdf({
     html,
     defaultFileName,
@@ -2391,9 +2398,7 @@ export const exportFinanceReport = async (payload: ExportFinanceReportInput) => 
 
   const safeLeadName = safeFilePart(lead.fullName, `aday-${lead.id}`);
   const modeTag = payload.mode === "internal" ? "ic-kullanim" : "veli";
-  const defaultFileName = `finans-raporu-${modeTag}-${safeLeadName}-${new Date()
-    .toISOString()
-    .slice(0, 10)}.pdf`;
+  const defaultFileName = `finans-raporu-${modeTag}-${safeLeadName}-${istanbulDateKey()}.pdf`;
   const result = await saveReportPdf({
     html,
     defaultFileName,
@@ -2417,8 +2422,20 @@ export const exportFinanceReport = async (payload: ExportFinanceReportInput) => 
 export const exportManagerSummaryReport = async () => {
   const bootstrap = await getBootstrap();
   const branding = await withReportBranding(bootstrap);
+  let rates = EMPTY_EXCHANGE_RATES;
+  try {
+    rates = await fetchExchangeRates();
+  } catch {
+    rates = EMPTY_EXCHANGE_RATES;
+  }
+  const monthlyTrends = bootstrap.stats.monthlyTrends.map((point) => ({
+    ...point,
+    collectionAmount: (bootstrap.collectionPayments || [])
+      .filter((payment) => istanbulMonthKey(payment.paidAt || payment.dueDate) === point.monthKey)
+      .reduce((sum, payment) => sum + toTry(payment.amount, payment.currency, rates), 0),
+  }));
   const html = buildManagerSummaryReportHtml({
-    stats: bootstrap.stats,
+    stats: { ...bootstrap.stats, monthlyTrends },
     branding,
     comms: {
       communications: bootstrap.communications.length,
@@ -2428,12 +2445,12 @@ export const exportManagerSummaryReport = async () => {
         if (!follow) {
           return false;
         }
-        return follow.slice(0, 10) < new Date().toISOString().slice(0, 10);
+        return follow.slice(0, 10) < istanbulDateKey();
       }).length,
     },
   });
 
-  const defaultFileName = `yonetici-ozet-raporu-${new Date().toISOString().slice(0, 10)}.pdf`;
+  const defaultFileName = `yonetici-ozet-raporu-${istanbulDateKey()}.pdf`;
   const result = await saveReportPdf({
     html,
     defaultFileName,
