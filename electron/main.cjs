@@ -2,9 +2,74 @@ const { app, BrowserWindow, dialog, ipcMain, shell, Notification, Menu } = requi
 const path = require("node:path");
 const fs = require("node:fs");
 const { autoUpdater } = require("electron-updater");
+const { createReadAllowlist, isAllowedExternalUrl, isAppOwnedNavigation } = require("./desktopGuard.cjs");
 
 let mainWindow = null;
 let updateCheckFromMenu = false;
+const approvedReads = createReadAllowlist();
+
+function appNavigationRoots() {
+  return [path.resolve(__dirname, ".."), app.getPath("temp")];
+}
+
+function allowAppNavigation(url) {
+  return isAppOwnedNavigation(url, {
+    devServerUrl: process.env.VITE_DEV_SERVER_URL,
+    roots: appNavigationRoots(),
+  });
+}
+
+async function openExternalUrl(url) {
+  if (isAllowedExternalUrl(url)) {
+    await shell.openExternal(String(url));
+    return { opened: true };
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(String(url || ""));
+  } catch {
+    throw new Error("Bu adres açılamaz.");
+  }
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
+    throw new Error("Bu adres açılamaz.");
+  }
+
+  const prompt = {
+    type: "warning",
+    buttons: ["Vazgeç", "Yine de aç"],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+    title: "Dış bağlantı",
+    message: "Bu adres bilinen bağlantı listesinde değil.",
+    detail: parsed.href,
+  };
+  const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+  const choice = parent ? await dialog.showMessageBox(parent, prompt) : await dialog.showMessageBox(prompt);
+  if (choice.response !== 1) {
+    return { opened: false };
+  }
+  await shell.openExternal(parsed.href);
+  return { opened: true };
+}
+
+function attachWebContentsGuards(webContents) {
+  webContents.setWindowOpenHandler(({ url }) => {
+    void openExternalUrl(url).catch((error) => {
+      console.error("openExternalUrl", error);
+    });
+    return { action: "deny" };
+  });
+
+  const blockExternalNavigation = (event, url) => {
+    if (!allowAppNavigation(url)) {
+      event.preventDefault();
+    }
+  };
+  webContents.on("will-navigate", blockExternalNavigation);
+  webContents.on("will-redirect", blockExternalNavigation);
+}
 
 function sendShortcut(action) {
   if (!mainWindow || mainWindow.isDestroyed()) {
@@ -36,7 +101,7 @@ async function openMacReleaseInstaller(version) {
   } catch (error) {
     console.error("openMacReleaseInstaller", error);
   }
-  await shell.openExternal(url);
+  await openExternalUrl(url);
 }
 
 function checkForAppUpdates(fromMenu = false) {
@@ -296,9 +361,11 @@ function createWindow() {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   });
+
+  attachWebContentsGuards(mainWindow.webContents);
 
   const devServerUrl = process.env.VITE_DEV_SERVER_URL;
   if (devServerUrl) {
@@ -344,11 +411,18 @@ function registerDesktopHandlers() {
       properties: multi ? ["openFile", "multiSelections"] : ["openFile"],
       filters,
     });
-    return { canceled, filePaths: canceled ? [] : filePaths };
+    const approvedPaths = canceled ? [] : filePaths;
+    for (const filePath of approvedPaths) {
+      approvedReads.remember(filePath);
+    }
+    return { canceled, filePaths: approvedPaths };
   });
 
   ipcMain.handle("desktop:read-file", async (_event, filePath) => {
     const resolved = path.resolve(String(filePath || ""));
+    if (!approvedReads.allows(resolved)) {
+      throw new Error("Yalnızca az önce seçilen dosya okunabilir.");
+    }
     if (!fs.existsSync(resolved)) {
       throw new Error("Dosya bulunamadı.");
     }
@@ -373,10 +447,7 @@ function registerDesktopHandlers() {
     };
   });
 
-  ipcMain.handle("desktop:open-external", async (_event, url) => {
-    await shell.openExternal(String(url || ""));
-    return { opened: true };
-  });
+  ipcMain.handle("desktop:open-external", async (_event, url) => openExternalUrl(url));
 
   ipcMain.handle("desktop:save-html-pdf", async (_event, payload = {}) => {
     const htmlContent = String(payload.html || "");
@@ -393,9 +464,12 @@ function registerDesktopHandlers() {
     const reportWindow = new BrowserWindow({
       show: false,
       webPreferences: {
-        sandbox: false,
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
       },
     });
+    attachWebContentsGuards(reportWindow.webContents);
 
     try {
       await reportWindow.loadFile(htmlFilePath);

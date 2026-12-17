@@ -331,10 +331,17 @@ export const buildParentReportHtml = (input: {
   });
 };
 
+type FinanceReportPayment = PaymentInstallment & { collectedAmount?: number };
+
+const collectedOf = (item: FinanceReportPayment) =>
+  item.collectedAmount != null ? item.collectedAmount : item.isPaid ? item.amount : 0;
+
+const remainingOf = (item: FinanceReportPayment) => Math.max(0, item.amount - collectedOf(item));
+
 export const buildFinanceReportHtml = (input: {
   lead: Lead;
   scholarship: ScholarshipRecord | null;
-  payments: PaymentInstallment[];
+  payments: FinanceReportPayment[];
   branding: ReportSettings;
   mode?: FinanceReportMode;
   rates?: ExchangeRates;
@@ -346,17 +353,21 @@ export const buildFinanceReportHtml = (input: {
   const title = isInternal ? "Finans Özeti (İç Kullanım)" : "Finans Özeti";
 
   const totalPlanned = payments.reduce((sum, item) => sum + toTry(item.amount, item.currency, rates), 0);
-  const totalPaid = payments
-    .filter((item) => item.isPaid)
-    .reduce((sum, item) => sum + toTry(item.amount, item.currency, rates), 0);
-  const totalPending = totalPlanned - totalPaid;
+  const totalPaid = payments.reduce(
+    (sum, item) => sum + toTry(collectedOf(item), item.currency, rates),
+    0,
+  );
+  const totalPending = payments.reduce(
+    (sum, item) => sum + toTry(remainingOf(item), item.currency, rates),
+    0,
+  );
   const overdueAmount = payments
     .filter((item) => {
-      if (item.isPaid || !item.dueDate) return false;
+      if (remainingOf(item) <= 0.009 || !item.dueDate) return false;
       const due = new Date(item.dueDate).getTime();
       return !Number.isNaN(due) && due < Date.now();
     })
-    .reduce((sum, item) => sum + toTry(item.amount, item.currency, rates), 0);
+    .reduce((sum, item) => sum + toTry(remainingOf(item), item.currency, rates), 0);
 
   const scholarshipBlock = scholarship
     ? `
@@ -378,7 +389,9 @@ export const buildFinanceReportHtml = (input: {
 
   const paymentRows = payments
     .map((payment) => {
-      const status = payment.isPaid ? "Ödendi" : "Bekliyor";
+      const collected = collectedOf(payment);
+      const status =
+        collected <= 0.009 ? "Bekliyor" : collected + 0.009 >= payment.amount ? "Ödendi" : "Kısmi";
       return `
         <tr>
           <td>${escapeHtml(payment.title)}</td>

@@ -49,6 +49,24 @@ export const newIdempotencyKey = () => {
   return `fin-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 };
 
+const heldIdempotencyKeys = new Map<string, string>();
+
+const holdIdempotencyKey = (slot: string) => {
+  const existing = heldIdempotencyKeys.get(slot);
+  if (existing) {
+    return existing;
+  }
+  const created = newIdempotencyKey();
+  heldIdempotencyKeys.set(slot, created);
+  return created;
+};
+
+const runIdempotent = async (slot: string, run: (key: string) => Promise<void>) => {
+  const key = holdIdempotencyKey(slot);
+  await run(key);
+  heldIdempotencyKeys.delete(slot);
+};
+
 export const asMoneyNumber = (value: unknown) => {
   const amount = Number(value || 0);
   if (!Number.isFinite(amount)) {
@@ -213,6 +231,23 @@ export const financeApi = {
       };
     });
     return { rows, total: count || 0 };
+  },
+
+  async listLeadInstallments(leadId: number): Promise<FinanceInstallmentRow[]> {
+    const rows: FinanceInstallmentRow[] = [];
+    let page = 0;
+    for (;;) {
+      const batch = await this.listInstallments(page, undefined, leadId);
+      rows.push(...batch.rows);
+      if (batch.rows.length === 0 || rows.length >= batch.total) {
+        break;
+      }
+      page += 1;
+      if (page > 40) {
+        break;
+      }
+    }
+    return rows;
   },
 
   async listOpenDeadlines(): Promise<FinanceInstallmentRow[]> {
@@ -516,28 +551,41 @@ export const financeApi = {
     notes: string;
     allocations?: Array<{ installment_id: number; amount: number }> | null;
   }) {
-    const { error } = await supabase.rpc("apply_finance_payment", {
-      p_sale_id: input.saleId,
-      p_account_id: input.accountId,
-      p_amount: input.amount,
-      p_currency: input.currency,
-      p_fx_rate_to_try: input.fxRateToTry,
-      p_payment_method_id: input.paymentMethodId,
-      p_paid_at: input.paidAt,
-      p_notes: input.notes,
-      p_idempotency_key: newIdempotencyKey(),
-      p_allocations: input.allocations && input.allocations.length > 0 ? input.allocations : null,
+    const slot = `payment:${JSON.stringify({
+      saleId: input.saleId,
+      accountId: input.accountId,
+      amount: input.amount,
+      currency: input.currency,
+      paymentMethodId: input.paymentMethodId,
+      notes: input.notes,
+      allocations: input.allocations ?? null,
+    })}`;
+    await runIdempotent(slot, async (key) => {
+      const { error } = await supabase.rpc("apply_finance_payment", {
+        p_sale_id: input.saleId,
+        p_account_id: input.accountId,
+        p_amount: input.amount,
+        p_currency: input.currency,
+        p_fx_rate_to_try: input.fxRateToTry,
+        p_payment_method_id: input.paymentMethodId,
+        p_paid_at: input.paidAt,
+        p_notes: input.notes,
+        p_idempotency_key: key,
+        p_allocations: input.allocations && input.allocations.length > 0 ? input.allocations : null,
+      });
+      throwRpc(error, "Tahsilat kaydedilemedi.");
     });
-    throwRpc(error, "Tahsilat kaydedilemedi.");
   },
 
   async reversePayment(paymentId: number, reason: string) {
-    const { error } = await supabase.rpc("reverse_finance_payment", {
-      p_payment_id: paymentId,
-      p_reason: reason,
-      p_idempotency_key: newIdempotencyKey(),
+    await runIdempotent(`reverse-payment:${paymentId}:${reason}`, async (key) => {
+      const { error } = await supabase.rpc("reverse_finance_payment", {
+        p_payment_id: paymentId,
+        p_reason: reason,
+        p_idempotency_key: key,
+      });
+      throwRpc(error, "Tahsilat iptal edilemedi.");
     });
-    throwRpc(error, "Tahsilat iptal edilemedi.");
   },
 
   async applyExpense(input: {
@@ -550,28 +598,41 @@ export const financeApi = {
     fxRateToTry: number;
     description: string;
   }) {
-    const { error } = await supabase.rpc("apply_finance_expense", {
-      p_account_id: input.accountId,
-      p_category_id: input.categoryId,
-      p_payment_method_id: input.paymentMethodId,
-      p_expense_date: input.expenseDate,
-      p_amount: input.amount,
-      p_currency: input.currency,
-      p_fx_rate_to_try: input.fxRateToTry,
-      p_description: input.description,
-      p_document_path: "",
-      p_idempotency_key: newIdempotencyKey(),
+    const slot = `expense:${JSON.stringify({
+      accountId: input.accountId,
+      categoryId: input.categoryId,
+      paymentMethodId: input.paymentMethodId,
+      expenseDate: input.expenseDate,
+      amount: input.amount,
+      currency: input.currency,
+      description: input.description,
+    })}`;
+    await runIdempotent(slot, async (key) => {
+      const { error } = await supabase.rpc("apply_finance_expense", {
+        p_account_id: input.accountId,
+        p_category_id: input.categoryId,
+        p_payment_method_id: input.paymentMethodId,
+        p_expense_date: input.expenseDate,
+        p_amount: input.amount,
+        p_currency: input.currency,
+        p_fx_rate_to_try: input.fxRateToTry,
+        p_description: input.description,
+        p_document_path: "",
+        p_idempotency_key: key,
+      });
+      throwRpc(error, "Gider kaydedilemedi.");
     });
-    throwRpc(error, "Gider kaydedilemedi.");
   },
 
   async reverseExpense(expenseId: number, reason: string) {
-    const { error } = await supabase.rpc("reverse_finance_expense", {
-      p_expense_id: expenseId,
-      p_reason: reason,
-      p_idempotency_key: newIdempotencyKey(),
+    await runIdempotent(`reverse-expense:${expenseId}:${reason}`, async (key) => {
+      const { error } = await supabase.rpc("reverse_finance_expense", {
+        p_expense_id: expenseId,
+        p_reason: reason,
+        p_idempotency_key: key,
+      });
+      throwRpc(error, "Gider iptal edilemedi.");
     });
-    throwRpc(error, "Gider iptal edilemedi.");
   },
 
   async applyRefund(input: {
@@ -583,26 +644,38 @@ export const financeApi = {
     paymentId: number | null;
     notes: string;
   }) {
-    const { error } = await supabase.rpc("apply_finance_refund", {
-      p_sale_id: input.saleId,
-      p_account_id: input.accountId,
-      p_amount: input.amount,
-      p_currency: input.currency,
-      p_fx_rate_to_try: input.fxRateToTry,
-      p_payment_id: input.paymentId,
-      p_notes: input.notes,
-      p_idempotency_key: newIdempotencyKey(),
+    const slot = `refund:${JSON.stringify({
+      saleId: input.saleId,
+      accountId: input.accountId,
+      amount: input.amount,
+      currency: input.currency,
+      paymentId: input.paymentId,
+      notes: input.notes,
+    })}`;
+    await runIdempotent(slot, async (key) => {
+      const { error } = await supabase.rpc("apply_finance_refund", {
+        p_sale_id: input.saleId,
+        p_account_id: input.accountId,
+        p_amount: input.amount,
+        p_currency: input.currency,
+        p_fx_rate_to_try: input.fxRateToTry,
+        p_payment_id: input.paymentId,
+        p_notes: input.notes,
+        p_idempotency_key: key,
+      });
+      throwRpc(error, "İade kaydedilemedi.");
     });
-    throwRpc(error, "İade kaydedilemedi.");
   },
 
   async reverseRefund(refundId: number, reason: string) {
-    const { error } = await supabase.rpc("reverse_finance_refund", {
-      p_refund_id: refundId,
-      p_reason: reason,
-      p_idempotency_key: newIdempotencyKey(),
+    await runIdempotent(`reverse-refund:${refundId}:${reason}`, async (key) => {
+      const { error } = await supabase.rpc("reverse_finance_refund", {
+        p_refund_id: refundId,
+        p_reason: reason,
+        p_idempotency_key: key,
+      });
+      throwRpc(error, "İade iptal edilemedi.");
     });
-    throwRpc(error, "İade iptal edilemedi.");
   },
 
   async rescheduleInstallment(installmentId: number, dueDate: string) {
