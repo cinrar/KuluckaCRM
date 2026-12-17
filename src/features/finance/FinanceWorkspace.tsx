@@ -9,6 +9,7 @@ import { downloadCsv, downloadWorkbook, type SpreadsheetCell } from "../../lib/e
 import { addMonthsToDateKey, buildPaymentAllocations, distributeAmountsWithFloors } from "../../lib/paymentPlan";
 import { DATE_INPUT_MIN, todayDateKey, toDateKey } from "../../lib/calendarEvents";
 import {
+  asFxRate,
   FINANCE_CURRENCIES,
   formatMoney,
   normalizeCurrency,
@@ -1140,7 +1141,7 @@ const CollectionsPage = (props: FinancePageProps) => {
             accountId,
             amount,
             currency: sale.currency,
-            fxRateToTry: asMoneyNumber(sale.fx_rate_to_try),
+            fxRateToTry: asFxRate(sale.fx_rate_to_try),
             paymentMethodId: methodId || null,
             paidAt: new Date().toISOString(),
             notes: "",
@@ -1222,7 +1223,7 @@ const CollectionsPage = (props: FinancePageProps) => {
             accountId,
             amount: refundAmount,
             currency: sale.currency,
-            fxRateToTry: asMoneyNumber(sale.fx_rate_to_try),
+            fxRateToTry: asFxRate(sale.fx_rate_to_try),
             paymentId: Number(paymentId),
             notes: "",
           });
@@ -1407,7 +1408,7 @@ const ExpensesPage = (props: FinancePageProps) => {
             accountId: account.id,
             categoryId: categoryId || null,
             paymentMethodId: null,
-            expenseDate: new Date().toISOString().slice(0, 10),
+            expenseDate: todayDateKey(),
             amount,
             currency: account.currency,
             fxRateToTry: expenseFx,
@@ -1554,7 +1555,7 @@ const AccountsPage = (props: FinancePageProps) => {
   const [accountType, setAccountType] = useState("cash");
   const [currency, setCurrency] = useState<FinanceCurrency>("TRY");
   const [opening, setOpening] = useState(0);
-  const [openingAt, setOpeningAt] = useState(new Date().toISOString().slice(0, 10));
+  const [openingAt, setOpeningAt] = useState(todayDateKey());
   const reload = () => {
     setLoading(true);
     void financeApi.listAccounts().then(setRows).catch((err: Error) => props.setError(err.message)).finally(() => setLoading(false));

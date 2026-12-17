@@ -7,6 +7,7 @@ import { EMPTY_LEAD_LOOKUP, type LeadLookupState } from "../../../lib/leadLookup
 import { DATE_INPUT_MIN, todayDateKey, toDateKey } from "../../../lib/calendarEvents";
 import { addMonthsToDateKey, buildPaymentAllocations, distributeAmountsWithFloors } from "../../../lib/paymentPlan";
 import {
+  asFxRate,
   FINANCE_CURRENCIES,
   formatMoney,
   type ExchangeRates,
@@ -937,7 +938,7 @@ const LeadCollectPanel = (props: HubProps & { lead: Lead }) => {
               accountId,
               amount,
               currency: sale.currency,
-              fxRateToTry: asMoneyNumber(sale.fx_rate_to_try),
+              fxRateToTry: asFxRate(sale.fx_rate_to_try),
               paymentMethodId: methodId || null,
               paidAt: new Date().toISOString(),
               notes: "",
@@ -1016,7 +1017,7 @@ const LeadCollectPanel = (props: HubProps & { lead: Lead }) => {
               accountId,
               amount: refundAmount,
               currency: sale.currency,
-              fxRateToTry: asMoneyNumber(sale.fx_rate_to_try),
+              fxRateToTry: asFxRate(sale.fx_rate_to_try),
               paymentId: Number(paymentId),
               notes: "",
             });

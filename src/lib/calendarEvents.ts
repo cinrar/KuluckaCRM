@@ -34,11 +34,28 @@ export const toDateKey = (value: string): string | null => {
   return datePart;
 };
 
-export const todayDateKey = (reference = new Date()) => {
-  const year = reference.getFullYear();
-  const month = String(reference.getMonth() + 1).padStart(2, "0");
-  const day = String(reference.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
+export const istanbulDateKey = (reference = new Date()) =>
+  new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Europe/Istanbul",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(reference);
+
+export const todayDateKey = (reference = new Date()) => istanbulDateKey(reference);
+
+export const istanbulMonthKey = (value: string) => {
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) {
+    return "";
+  }
+  return istanbulDateKey(parsed).slice(0, 7);
+};
+
+export const addDaysToDateKey = (dateKey: string, days: number) => {
+  const [year, month, day] = dateKey.split("-").map(Number);
+  const shifted = new Date(Date.UTC(year, (month || 1) - 1, (day || 1) + days));
+  return shifted.toISOString().slice(0, 10);
 };
 
 export const DATE_INPUT_MIN = "1990-01-01";

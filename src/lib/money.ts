@@ -50,6 +50,14 @@ export const EMPTY_EXCHANGE_RATES: ExchangeRates = {
   },
 };
 
+export const asFxRate = (value: unknown) => {
+  const rate = Number(value);
+  if (!Number.isFinite(rate) || rate <= 0) {
+    return 0;
+  }
+  return Math.round(rate * 1e8) / 1e8;
+};
+
 export const toTry = (amount: number, currency: FinanceCurrency, rates: ExchangeRates) => {
   const rate = rates.tryPerUnit[currency] || (currency === "TRY" ? 1 : 0);
   return (Number(amount) || 0) * rate;

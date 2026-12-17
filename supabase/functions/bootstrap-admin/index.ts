@@ -14,6 +14,19 @@ Deno.serve(async (req: Request) => {
   try {
     const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
     const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+    const setupSecret = Deno.env.get("BOOTSTRAP_SETUP_SECRET") || "";
+    if (!setupSecret) {
+      return new Response(JSON.stringify({ error: "İlk kurulum kapalı." }), {
+        status: 403,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+    if (req.headers.get("x-bootstrap-secret") !== setupSecret) {
+      return new Response(JSON.stringify({ error: "Kurulum anahtarı geçersiz." }), {
+        status: 401,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
     const adminClient = createClient(supabaseUrl, serviceKey);
 
     const { count } = await adminClient.from("profiles").select("id", { count: "exact", head: true });

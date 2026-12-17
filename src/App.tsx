@@ -3943,7 +3943,7 @@ function App() {
   };
 
   const handleExportFilteredLeadsExcel = () => {
-    const stamp = new Date().toISOString().slice(0, 10);
+    const stamp = todayDateKey();
     const rows = [
       [
         "ID",
@@ -3983,7 +3983,7 @@ function App() {
     if (!bootstrap) {
       return;
     }
-    const stamp = new Date().toISOString().slice(0, 10);
+    const stamp = todayDateKey();
     const headers = ["Ad Soyad", "Telefon", "Program", "Aşama", "Kaynak", "Güncelleme"];
     const rows = filteredLeads.map((lead) => [
       lead.fullName,
@@ -4037,7 +4037,7 @@ function App() {
   };
 
   const handleExportFilteredTasksExcel = () => {
-    const stamp = new Date().toISOString().slice(0, 10);
+    const stamp = todayDateKey();
     const rows = [
       ["ID", "Başlık", "Sorumlu", "Son Tarih", "Durum", "Aday", "Oluşturma"],
       ...filteredTasks.map((task) => [
