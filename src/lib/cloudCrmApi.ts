@@ -30,6 +30,7 @@ import {
 } from "./reportTemplates";
 import { normalizeCurrency } from "./money";
 import { EMPTY_EXCHANGE_RATES, fetchExchangeRates } from "./exchangeRates";
+import { asMoneyNumber, financeApi } from "../features/finance/financeApi";
 import type {
   AddStudentNoteAttachmentsInput,
   AddStudentNoteAttachmentsResult,
@@ -315,7 +316,7 @@ export const logActivity = async (input: {
   detail?: string;
 }) => {
   const session = await requireSession();
-  await supabase.from("activity_logs").insert({
+  const { error } = await supabase.from("activity_logs").insert({
     branch_id: input.branchId ?? session.branchId,
     actor: session.displayName,
     entity_type: input.entityType,
@@ -325,6 +326,9 @@ export const logActivity = async (input: {
     action: input.action,
     detail: input.detail || "",
   });
+  if (error) {
+    throw new Error(error.message);
+  }
 };
 
 const mapLead = (row: Record<string, unknown>): Lead => {
@@ -635,7 +639,7 @@ const loadOpenFinancePayments = async (
   session: AuthSession,
 ): Promise<{
   payments: PaymentInstallment[];
-  collectionRows: Array<{ isPaid: boolean; dueDate: string; amount: number; paidAt?: string }>;
+  collectionRows: PaymentInstallment[];
 }> => {
   if (session.role === "teacher") {
     const { data, error } = await supabase.rpc("get_teacher_finance_deadlines");
@@ -657,7 +661,7 @@ const loadOpenFinancePayments = async (
       .limit(500),
     supabase
       .from("finance_payments")
-      .select("amount, paid_at")
+      .select("id, lead_id, branch_id, amount, currency, paid_at")
       .eq("status", "posted")
       .gte("paid_at", yearAgo.toISOString())
       .limit(2000),
@@ -669,12 +673,21 @@ const loadOpenFinancePayments = async (
     payments: (deadlinesResult.data || []).map((row) =>
       mapOpenInstallmentToPayment(row as Record<string, unknown>),
     ),
-    collectionRows: (postedResult.data || []).map((row) => ({
-      isPaid: true,
-      dueDate: String(row.paid_at || ""),
-      amount: Number(row.amount || 0),
-      paidAt: String(row.paid_at || ""),
-    })),
+    collectionRows: (postedResult.data || []).map((row) => {
+      const paidAt = String(row.paid_at || "");
+      return {
+        id: Number(row.id),
+        leadId: Number(row.lead_id || 0),
+        branchId: row.branch_id ? String(row.branch_id) : null,
+        title: "Tahsilat",
+        amount: Number(row.amount || 0),
+        currency: normalizeCurrency(row.currency),
+        dueDate: paidAt,
+        isPaid: true,
+        paidAt,
+        createdAt: paidAt,
+      };
+    }),
   };
 };
 
@@ -837,7 +850,7 @@ export const getBootstrap = async (): Promise<BootstrapPayload> => {
     updatedAt: row.updated_at,
   }));
 
-  const { payments, collectionRows } = await loadOpenFinancePayments(session);
+  const { payments, collectionRows: collectionPayments } = await loadOpenFinancePayments(session);
 
   const documents = (documentsResult.data || []).map((row) => {
     const ext = getExtension(row.original_name);
@@ -1046,7 +1059,7 @@ export const getBootstrap = async (): Promise<BootstrapPayload> => {
         autoBackupCheckIntervalMinutes: 60,
       },
     },
-    stats: computeStats(leads, tasks, checklistItems, [...payments, ...collectionRows], scholarships),
+    stats: computeStats(leads, tasks, checklistItems, [...payments, ...collectionPayments], scholarships),
     leads,
     deletedLeads,
     duplicateLeadGroups: buildDuplicateGroups(leads),
@@ -1054,6 +1067,7 @@ export const getBootstrap = async (): Promise<BootstrapPayload> => {
     checklistItems,
     scholarships,
     payments,
+    collectionPayments,
     documents,
     studentNotes,
     studentNoteAttachments,
@@ -2327,14 +2341,28 @@ export const exportFinanceReport = async (payload: ExportFinanceReportInput) => 
   if (!lead) throw new Error("Aday bulunamadı.");
 
   const branding = await withReportBranding(bootstrap);
-  const payments = bootstrap.payments
-    .filter((item) => item.leadId === payload.leadId)
-    .sort((a, b) => {
-      if (a.isPaid !== b.isPaid) {
-        return Number(a.isPaid) - Number(b.isPaid);
-      }
-      return String(a.dueDate).localeCompare(String(b.dueDate));
-    });
+  const installments = await financeApi.listLeadInstallments(payload.leadId);
+  const payments = installments
+    .map((item) => {
+      const expected = asMoneyNumber(item.expected_amount);
+      const remaining = asMoneyNumber(item.remaining_amount);
+      const collected = Math.max(0, asMoneyNumber(expected - remaining));
+      return {
+        id: item.id,
+        leadId: payload.leadId,
+        leadName: lead.fullName,
+        branchId: item.branch_id,
+        title: item.title || "Taksit",
+        amount: expected,
+        collectedAmount: collected,
+        currency: item.currency,
+        dueDate: String(item.due_date || ""),
+        isPaid: remaining <= 0.009,
+        paidAt: "",
+        createdAt: String(item.due_date || ""),
+      };
+    })
+    .sort((a, b) => String(a.dueDate).localeCompare(String(b.dueDate)));
   const scholarship =
     bootstrap.scholarships
       .filter((item) => item.leadId === payload.leadId)

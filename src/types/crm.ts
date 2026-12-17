@@ -287,6 +287,7 @@ export interface BootstrapPayload {
   checklistItems: ChecklistItem[];
   scholarships: ScholarshipRecord[];
   payments: PaymentInstallment[];
+  collectionPayments: PaymentInstallment[];
   documents: DocumentAttachment[];
   studentNotes: StudentNote[];
   studentNoteAttachments: StudentNoteAttachment[];

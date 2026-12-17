@@ -2263,14 +2263,10 @@ function App() {
   ]);
 
   const monthlyTrendSummary = useMemo(() => {
+    const collected = bootstrap?.collectionPayments ?? [];
     const points = (bootstrap?.stats.monthlyTrends ?? []).map((point) => {
-      const collectionAmount = payments
-        .filter((payment) => {
-          if (!payment.isPaid) {
-            return false;
-          }
-          return getMonthKey(payment.paidAt || payment.dueDate) === point.monthKey;
-        })
+      const collectionAmount = collected
+        .filter((payment) => getMonthKey(payment.paidAt || payment.dueDate) === point.monthKey)
         .reduce((sum, payment) => sum + toTry(payment.amount, payment.currency, exchange.rates), 0);
       return { ...point, collectionAmount };
     });
@@ -2279,7 +2275,7 @@ function App() {
       maxPlacements: Math.max(1, ...points.map((point) => Number(point.placementCount ?? 0))),
       maxCollections: Math.max(1, ...points.map((point) => Number(point.collectionAmount ?? 0))),
     };
-  }, [bootstrap, payments, exchange.rates]);
+  }, [bootstrap, exchange.rates]);
 
   const branchReportCards = useMemo(() => {
     if (!session || !bootstrap) {
